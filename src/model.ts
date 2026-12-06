@@ -230,7 +230,7 @@ function compactByMachine(items: string[]) {
   return [...groups.entries()].map(([m, hs]) => (hs.length === 1 ? `${m} ${hs[0]}` : `${m} (${hs.join(", ")})`)).join(", ");
 }
 
-export const SHORT_HARNESS: Record<string, string> = { "claude-code": "Claude", codex: "Codex", opencode: "OpenCode" };
+export const SHORT_HARNESS: Record<string, string> = { "claude-code": "Claude", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity" };
 
 /** Stable colour slot per machine (CSS classes .mc0 … .mc4). */
 export function machineSlot(setup: Setup, id: string) {

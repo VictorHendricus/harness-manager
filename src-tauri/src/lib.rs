@@ -6,6 +6,7 @@ pub mod ops;
 pub mod registry;
 pub mod scan;
 pub mod skill;
+pub mod update;
 
 use config::{Config, MachineConfig};
 use serde::Serialize;
@@ -235,6 +236,23 @@ async fn registry_import(
     registry::import(&cfg, &id, &source, &items, &targets).await.map_err(err)
 }
 
+#[tauri::command]
+async fn update_check() -> CmdResult<update::UpdateInfo> {
+    Ok(update::check().await)
+}
+
+#[tauri::command]
+async fn update_install() -> CmdResult<update::InstallResult> {
+    update::install().await.map_err(err)
+}
+
+#[tauri::command]
+fn update_relaunch(app: tauri::AppHandle) -> CmdResult<()> {
+    update::relaunch().map_err(err)?;
+    app.exit(0);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -257,7 +275,10 @@ pub fn run() {
             fleet_apply,
             registry_search,
             registry_fetch,
-            registry_import
+            registry_import,
+            update_check,
+            update_install,
+            update_relaunch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

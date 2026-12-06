@@ -8,9 +8,11 @@
 //!   hm deploy [skill]  apply the deploy plan
 //!   hm find <query>     search the skills registry
 //!   hm fetch <source>   stage a registry source for review (does not import)
+//!   hm version          version and commit this build was made from
+//!   hm update [--install]  check the source checkout for updates (and install them)
 //!   hm dump            JSON {setup, inventories} (UI fixture for browser mock mode)
 
-use harness_manager_lib::{config::Config, fleet, harness, registry, scan};
+use harness_manager_lib::{config::Config, fleet, harness, registry, scan, update};
 use std::collections::BTreeMap;
 
 #[tokio::main]
@@ -18,6 +20,35 @@ async fn main() -> anyhow::Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "scan".into());
     if cmd == "script" {
         print!("{}", scan::build_script(&harness::locations()));
+        return Ok(());
+    }
+    if cmd == "version" {
+        println!("harness-manager {} ({})", update::VERSION, &update::COMMIT[..update::COMMIT.len().min(10)]);
+        return Ok(());
+    }
+    if cmd == "update" {
+        let u = update::check().await;
+        if let Some(e) = &u.error {
+            anyhow::bail!("{e}");
+        }
+        if u.behind == 0 {
+            println!("Up to date with {}.", u.upstream.as_deref().unwrap_or("upstream"));
+            return Ok(());
+        }
+        println!("{} new commit(s) on {}:", u.behind, u.upstream.as_deref().unwrap_or("upstream"));
+        for c in &u.changes {
+            println!("  - {c}");
+        }
+        if std::env::args().nth(2).as_deref() == Some("--install") {
+            println!("Running install.sh --update in {} …", u.source_dir);
+            let r = update::install().await?;
+            print!("{}", r.log);
+            if !r.ok {
+                anyhow::bail!("update failed");
+            }
+        } else {
+            println!("Run `hm update --install` (or ./install.sh --update in {}).", u.source_dir);
+        }
         return Ok(());
     }
     let cfg = Config::load()?;
@@ -148,7 +179,7 @@ async fn main() -> anyhow::Result<()> {
             });
             println!("{}", serde_json::to_string(&out)?);
         }
-        other => anyhow::bail!("unknown command `{other}` (scan | drift | sync | fleet | deploy | find | fetch | dump | script)"),
+        other => anyhow::bail!("unknown command `{other}` (scan | drift | sync | fleet | deploy | find | fetch | version | update | dump | script)"),
     }
     Ok(())
 }

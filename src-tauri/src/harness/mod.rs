@@ -8,6 +8,7 @@
 //! (e.g. OpenCode also reads `~/.claude/skills`). Locations are therefore keyed by a
 //! stable `id`; adapters that reference the same id must agree on its path.
 
+mod antigravity;
 mod claude;
 mod codex;
 mod opencode;
@@ -63,6 +64,7 @@ pub fn all() -> Vec<Box<dyn HarnessAdapter>> {
         Box::new(claude::ClaudeCode),
         Box::new(codex::Codex),
         Box::new(opencode::OpenCode),
+        Box::new(antigravity::Antigravity),
     ]
 }
 

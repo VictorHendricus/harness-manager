@@ -5,7 +5,7 @@
 A desktop app (Tauri 2 + React) for reviewing and editing the global instruction files
 (`AGENTS.md`, `CLAUDE.md`) and skills of coding-agent harnesses across several machines over SSH.
 
-Supported harnesses: **Claude Code**, **Codex**, **OpenCode**.
+Supported harnesses: **Claude Code**, **Codex**, **OpenCode**, **Antigravity** (app, IDE and `agy` CLI).
 
 ## What it does
 
@@ -46,7 +46,7 @@ What `install.sh` installs for the current user:
 | App | `~/.local/bin/harness-manager` + desktop entry and icon in `~/.local/share` | `~/Applications/Harness Manager.app` |
 | CLI | `~/.local/bin/hm` | `~/.local/bin/hm` |
 
-To update, run `./install.sh --update`, which pulls the latest commits (fast-forward only), rebuilds and
+To update, run `./install.sh --update` (or `hm update --install`; `hm update` only checks), which pulls the latest commits (fast-forward only), rebuilds and
 reinstalls. `./install.sh --uninstall` removes what it installed and leaves your config alone.
 
 The app runs `ssh`, `git` and (for skills.sh installs) `npx` itself. A macOS app started from Finder does not
