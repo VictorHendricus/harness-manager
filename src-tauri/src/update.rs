@@ -1,34 +1,51 @@
-//! Self-update for source installs: the app knows the checkout it was built from
-//! (`install.sh`), fetches it, and can rerun `install.sh --update`.
+//! Self-update through GitHub Releases.
+//!
+//! `check` asks the Releases API for the newest release (stable only, unless
+//! `[updates] prereleases = true`). `install` builds that release's tag from a clean
+//! clone in `~/.cache/harness-manager/src` with `install.sh`, so updates never touch a
+//! development checkout. The clone is kept, which makes later builds incremental.
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::Command;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = env!("HM_COMMIT");
-pub const SOURCE_DIR: &str = env!("HM_SOURCE_DIR");
+/// `https://github.com/<owner>/<repo>`, from Cargo.toml.
+pub const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 
 #[derive(Debug, Serialize)]
 pub struct UpdateInfo {
     pub version: &'static str,
     /// Commit this binary was built from (empty if built outside git).
     pub commit: &'static str,
-    pub source_dir: &'static str,
-    /// e.g. `origin/main`
-    pub upstream: Option<String>,
-    /// Commits on the upstream that this build does not have.
-    pub behind: u32,
-    /// Subjects of the newest upstream commits (at most 8).
-    pub changes: Vec<String>,
-    /// Web page showing what changed (GitHub compare view), when the remote is on GitHub.
-    pub url: Option<String>,
+    /// Newest release newer than this build, if any.
+    pub latest: Option<Release>,
     pub error: Option<String>,
 }
 
-/// PATH additions so a GUI-launched app finds git, cargo and pnpm.
+#[derive(Debug, Serialize, Clone)]
+pub struct Release {
+    pub tag: String,
+    pub name: String,
+    pub prerelease: bool,
+    /// Release page with the notes.
+    pub url: String,
+}
+
+#[derive(Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    name: Option<String>,
+    prerelease: bool,
+    draft: bool,
+    html_url: String,
+}
+
+/// PATH additions so a GUI-launched app finds git, curl, cargo and pnpm.
 fn tool_path() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut dirs: Vec<String> = [
@@ -50,81 +67,158 @@ fn tool_path() -> String {
     dirs.join(":")
 }
 
-async fn git(args: &[&str], timeout: u64) -> Result<String> {
-    let fut = Command::new("git")
-        .arg("-C")
-        .arg(SOURCE_DIR)
-        .args(args)
+fn repo_slug() -> Result<&'static str> {
+    REPO.strip_prefix("https://github.com/")
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| s.split('/').count() == 2)
+        .context("Cargo.toml `repository` is not a GitHub URL")
+}
+
+pub async fn check(prereleases: bool) -> UpdateInfo {
+    let (latest, error) = match newest(prereleases).await {
+        Ok(r) => (r, None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
+    UpdateInfo { version: VERSION, commit: COMMIT, latest, error }
+}
+
+async fn newest(prereleases: bool) -> Result<Option<Release>> {
+    let url = format!("https://api.github.com/repos/{}/releases?per_page=30", repo_slug()?);
+    let fut = Command::new("curl")
+        .args(["-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", &url])
         .env("PATH", tool_path())
-        .env("GIT_TERMINAL_PROMPT", "0")
         .kill_on_drop(true)
         .output();
-    let out = tokio::time::timeout(Duration::from_secs(timeout), fut)
-        .await
-        .context("git timed out")??;
+    let out = tokio::time::timeout(Duration::from_secs(30), fut).await.context("timed out")??;
     if !out.status.success() {
-        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        bail!("could not reach GitHub: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let all: Vec<GhRelease> = serde_json::from_slice(&out.stdout).context("unexpected GitHub response")?;
+    let current = Version::parse(VERSION).context("bad build version")?;
+    let best = all
+        .into_iter()
+        .filter(|r| !r.draft && (prereleases || !r.prerelease))
+        .filter_map(|r| Version::parse(&r.tag_name).map(|v| (v, r)))
+        .filter(|(v, _)| *v > current)
+        .max_by(|a, b| a.0.cmp(&b.0));
+    Ok(best.map(|(_, r)| Release {
+        name: r.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| r.tag_name.clone()),
+        tag: r.tag_name,
+        prerelease: r.prerelease,
+        url: r.html_url,
+    }))
 }
 
-pub async fn check() -> UpdateInfo {
-    let mut info = UpdateInfo {
-        version: VERSION,
-        commit: COMMIT,
-        source_dir: SOURCE_DIR,
-        upstream: None,
-        behind: 0,
-        changes: vec![],
-        url: None,
-        error: None,
-    };
-    if let Err(e) = check_into(&mut info).await {
-        info.error = Some(format!("{e:#}"));
-    }
-    info
+/// Semantic version: `v1.2.3` or `1.2.3-beta.1`.
+#[derive(Debug, PartialEq, Eq)]
+struct Version {
+    core: [u64; 3],
+    pre: Vec<String>,
 }
 
-async fn check_into(info: &mut UpdateInfo) -> Result<()> {
-    if COMMIT.is_empty() {
-        bail!("this build was not made from a git checkout");
+impl Version {
+    fn parse(s: &str) -> Option<Version> {
+        let s = s.trim().trim_start_matches('v');
+        let (core, pre) = match s.split_once('-') {
+            Some((c, p)) => (c, p.split('.').map(String::from).collect()),
+            None => (s, vec![]),
+        };
+        let mut it = core.split('.').map(|n| n.parse::<u64>());
+        let v = [it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?];
+        it.next().is_none().then_some(Version { core: v, pre })
     }
-    if !Path::new(SOURCE_DIR).join(".git").exists() {
-        bail!("source checkout {SOURCE_DIR} is gone; reinstall from a clone to get updates");
+}
+
+impl Ord for Version {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.core.cmp(&o.core).then_with(|| match (self.pre.is_empty(), o.pre.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater, // 1.0.0 > 1.0.0-beta
+            (false, true) => Ordering::Less,
+            (false, false) => {
+                for (a, b) in self.pre.iter().zip(&o.pre) {
+                    let c = match (a.parse::<u64>(), b.parse::<u64>()) {
+                        (Ok(x), Ok(y)) => x.cmp(&y),
+                        (Ok(_), Err(_)) => Ordering::Less,
+                        (Err(_), Ok(_)) => Ordering::Greater,
+                        _ => a.cmp(b),
+                    };
+                    if c != Ordering::Equal {
+                        return c;
+                    }
+                }
+                self.pre.len().cmp(&o.pre.len())
+            }
+        })
     }
-    let upstream = git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], 10)
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+fn build_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache"));
+    base.join("harness-manager").join("src")
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstallResult {
+    pub ok: bool,
+    /// Last part of the build output.
+    pub log: String,
+}
+
+/// Build and install release `tag` from a clean clone.
+pub async fn install(tag: &str) -> Result<InstallResult> {
+    if !tag.starts_with('v') || !tag.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
+        bail!("invalid release tag {tag:?}");
+    }
+    let dir = build_dir();
+    let script = r#"set -eu
+repo=$1; tag=$2; d=$3
+if [ ! -d "$d/.git" ]; then rm -rf "$d"; mkdir -p "$(dirname "$d")"; git clone --quiet "$repo" "$d"; fi
+cd "$d"
+git remote set-url origin "$repo"
+git fetch --quiet --force --tags origin
+git checkout --quiet --force --detach "refs/tags/$tag"
+git clean --quiet -fd
+echo "==> Building $tag"
+sh ./install.sh
+"#;
+    let fut = Command::new("sh")
+        .args(["-c", script, "sh", &format!("{REPO}.git"), tag])
+        .arg(&dir)
+        .env("PATH", tool_path())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("NO_COLOR", "1")
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(30 * 60), fut)
         .await
-        .context("the checkout's branch has no upstream")?;
-    let remote = upstream.split('/').next().unwrap_or("origin").to_string();
-    git(&["fetch", "--quiet", &remote], 60).await?;
-    let range = format!("{COMMIT}..{upstream}");
-    info.behind = git(&["rev-list", "--count", &range], 10).await?.parse().unwrap_or(0);
-    if info.behind > 0 {
-        info.changes = git(&["log", "--format=%s", "-n", "8", &range], 10)
-            .await?
-            .lines()
-            .map(String::from)
-            .collect();
-    }
-    if let Ok(remote_url) = git(&["remote", "get-url", &remote], 10).await {
-        let branch = upstream.split_once('/').map(|(_, b)| b).unwrap_or("main");
-        info.url = github_web(&remote_url).map(|w| {
-            if info.behind > 0 { format!("{w}/compare/{}...{branch}", &COMMIT[..COMMIT.len().min(12)]) } else { w }
-        });
-    }
-    info.upstream = Some(upstream);
-    Ok(())
+        .context("update timed out after 30 minutes")??;
+    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+    log.push_str(&String::from_utf8_lossy(&out.stderr));
+    let tail: String = log.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+    Ok(InstallResult { ok: out.status.success(), log: tail })
 }
 
-/// `https://github.com/o/r(.git)` or `git@github.com:o/r(.git)` -> `https://github.com/o/r`.
-fn github_web(remote: &str) -> Option<String> {
-    let path = remote
-        .trim()
-        .strip_prefix("https://github.com/")
-        .or_else(|| remote.trim().strip_prefix("git@github.com:"))
-        .or_else(|| remote.trim().strip_prefix("ssh://git@github.com/"))?;
-    let path = path.trim_end_matches('/').trim_end_matches(".git");
-    (path.split('/').count() == 2).then(|| format!("https://github.com/{path}"))
+/// Start the freshly installed binary and let the caller exit.
+pub fn relaunch() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    // On Linux, /proc/self/exe of a replaced binary reads "<path> (deleted)".
+    let exe = PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)").to_string());
+    std::process::Command::new(&exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("could not start {}", exe.display()))?;
+    Ok(())
 }
 
 /// Open an https URL in the default browser.
@@ -145,56 +239,20 @@ pub fn open_url(url: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::Version;
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
     #[test]
-    fn github_urls() {
-        use super::github_web;
-        assert_eq!(github_web("https://github.com/o/r.git").as_deref(), Some("https://github.com/o/r"));
-        assert_eq!(github_web("git@github.com:o/r.git").as_deref(), Some("https://github.com/o/r"));
-        assert_eq!(github_web("https://gitlab.com/o/r"), None);
+    fn version_order() {
+        assert!(v("v0.2.0") > v("0.1.9"));
+        assert!(v("1.0.0") > v("1.0.0-rc.1"));
+        assert!(v("1.0.0-beta.2") > v("1.0.0-beta.1"));
+        assert!(v("1.0.0-beta.10") > v("1.0.0-beta.9"));
+        assert!(v("1.0.0-rc.1") > v("1.0.0-beta.3"));
+        assert!(Version::parse("latest").is_none());
+        assert!(Version::parse("1.2").is_none());
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct InstallResult {
-    pub ok: bool,
-    /// Last part of the installer output.
-    pub log: String,
-}
-
-/// Run `install.sh --update` in the source checkout (pull, rebuild, reinstall).
-pub async fn install() -> Result<InstallResult> {
-    let script = Path::new(SOURCE_DIR).join("install.sh");
-    if !script.exists() {
-        bail!("{} not found", script.display());
-    }
-    let fut = Command::new("sh")
-        .arg(&script)
-        .arg("--update")
-        .current_dir(SOURCE_DIR)
-        .env("PATH", tool_path())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("NO_COLOR", "1")
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(Duration::from_secs(30 * 60), fut)
-        .await
-        .context("update timed out after 30 minutes")??;
-    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
-    log.push_str(&String::from_utf8_lossy(&out.stderr));
-    let tail: String = log.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
-    Ok(InstallResult { ok: out.status.success(), log: tail })
-}
-
-/// Start the freshly installed binary and let the caller exit.
-pub fn relaunch() -> Result<()> {
-    let exe = std::env::current_exe()?;
-    // On Linux, /proc/self/exe of a replaced binary reads "<path> (deleted)".
-    let exe = std::path::PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)").to_string());
-    std::process::Command::new(&exe)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .with_context(|| format!("could not start {}", exe.display()))?;
-    Ok(())
 }

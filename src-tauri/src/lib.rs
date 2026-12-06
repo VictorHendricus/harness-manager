@@ -238,12 +238,13 @@ async fn registry_import(
 
 #[tauri::command]
 async fn update_check() -> CmdResult<update::UpdateInfo> {
-    Ok(update::check().await)
+    let pre = Config::load().map(|c| c.updates.prereleases).unwrap_or(false);
+    Ok(update::check(pre).await)
 }
 
 #[tauri::command]
-async fn update_install() -> CmdResult<update::InstallResult> {
-    update::install().await.map_err(err)
+async fn update_install(tag: String) -> CmdResult<update::InstallResult> {
+    update::install(&tag).await.map_err(err)
 }
 
 #[tauri::command]

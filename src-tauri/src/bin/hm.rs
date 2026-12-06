@@ -9,7 +9,7 @@
 //!   hm find <query>     search the skills registry
 //!   hm fetch <source>   stage a registry source for review (does not import)
 //!   hm version          version and commit this build was made from
-//!   hm update [--install]  check the source checkout for updates (and install them)
+//!   hm update [--install]  check GitHub Releases for a newer version (and install it)
 //!   hm dump            JSON {setup, inventories} (UI fixture for browser mock mode)
 
 use harness_manager_lib::{config::Config, fleet, harness, registry, scan, update};
@@ -27,27 +27,25 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if cmd == "update" {
-        let u = update::check().await;
+        let pre = Config::load().map(|c| c.updates.prereleases).unwrap_or(false);
+        let u = update::check(pre).await;
         if let Some(e) = &u.error {
             anyhow::bail!("{e}");
         }
-        if u.behind == 0 {
-            println!("Up to date with {}.", u.upstream.as_deref().unwrap_or("upstream"));
+        let Some(r) = u.latest else {
+            println!("Up to date (v{}).", u.version);
             return Ok(());
-        }
-        println!("{} new commit(s) on {}:", u.behind, u.upstream.as_deref().unwrap_or("upstream"));
-        for c in &u.changes {
-            println!("  - {c}");
-        }
+        };
+        println!("{} is available{} (you have v{}).", r.tag, if r.prerelease { " (pre-release)" } else { "" }, u.version);
+        println!("Release notes: {}", r.url);
         if std::env::args().nth(2).as_deref() == Some("--install") {
-            println!("Running install.sh --update in {} …", u.source_dir);
-            let r = update::install().await?;
-            print!("{}", r.log);
-            if !r.ok {
+            let res = update::install(&r.tag).await?;
+            print!("{}", res.log);
+            if !res.ok {
                 anyhow::bail!("update failed");
             }
         } else {
-            println!("Run `hm update --install` (or ./install.sh --update in {}).", u.source_dir);
+            println!("Run `hm update --install` to build and install it.");
         }
         return Ok(());
     }

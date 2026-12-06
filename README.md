@@ -46,11 +46,23 @@ What `install.sh` installs for the current user:
 | App | `~/.local/bin/harness-manager` + desktop entry and icon in `~/.local/share` | `~/Applications/Harness Manager.app` |
 | CLI | `~/.local/bin/hm` | `~/.local/bin/hm` |
 
-The app checks its source checkout for new commits at startup. When there are any, the sidebar shows
-**Update available** with a link to the changes on GitHub, and **Update** rebuilds in the background and offers a restart.
+### Updates
 
-From the terminal, run `./install.sh --update` (or `hm update --install`; `hm update` only checks), which pulls the latest commits (fast-forward only), rebuilds and
-reinstalls. `./install.sh --uninstall` removes what it installed and leaves your config alone.
+Updates come from [GitHub Releases](https://github.com/VictorHendricus/harness-manager/releases). At startup the app
+asks GitHub for the newest release; when it is newer than the running version, the sidebar shows **Update available**
+with a **more** link to the release notes. **Update** builds that release's tag from a clean clone in
+`~/.cache/harness-manager/src` (kept between updates, so later builds are faster), installs it, and offers a restart.
+From the terminal: `hm update` checks and `hm update --install` installs.
+
+Pre-releases (betas) are skipped unless you opt in, in `~/.config/harness-manager/config.toml`:
+
+```toml
+[updates]
+prereleases = true
+```
+
+`./install.sh --update` is for development. It pulls `main` into the checkout you run it from and installs that,
+including unreleased commits. `./install.sh --uninstall` removes what was installed and leaves your config alone.
 
 The app runs `ssh`, `git` and (for skills.sh installs) `npx` itself. A macOS app started from Finder does not
 get your shell's `PATH`, so Node is looked up in Homebrew, mise, volta, nvm and bun locations.
@@ -112,6 +124,16 @@ CLI: `hm fleet` (status + dry-run plan), `hm deploy [skill]` (apply the plan).
 Node.js must be available on the fleet machine. The app looks in mise, volta, nvm, bun and `/usr/local/bin`, even when it was launched without a login shell. From the terminal, `hm find <query>` and `hm fetch <source>` run the search and the staging step without importing anything.
 
 ## Development
+
+### Releasing
+
+```sh
+scripts/release.sh 0.3.0          # stable: every installed app offers it
+scripts/release.sh 0.3.0-beta.1   # pre-release: only apps with prereleases = true
+```
+
+The script bumps the version in `package.json`, `tauri.conf.json` and `Cargo.toml`, commits, tags `v<version>`, pushes,
+and creates the GitHub Release with notes generated from the commits since the previous release.
 
 ```sh
 pnpm install

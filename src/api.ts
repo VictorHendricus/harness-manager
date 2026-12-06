@@ -173,7 +173,7 @@ export const api = {
   fleetPlan: (only: string | null) => invoke<FleetPlan>("fleet_plan", { only }),
   fleetApply: (actions: FleetAction[]) => invoke<ActionResult[]>("fleet_apply", { actions }),
   updateCheck: () => invoke<UpdateInfo>("update_check"),
-  updateInstall: () => invoke<{ ok: boolean; log: string }>("update_install"),
+  updateInstall: (tag: string) => invoke<{ ok: boolean; log: string }>("update_install", { tag }),
   updateRelaunch: () => invoke<void>("update_relaunch"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   registrySearch: (query: string) => invoke<RegistryHit[]>("registry_search", { query }),
@@ -233,10 +233,7 @@ export function relTime(unixSecs: number) {
 export interface UpdateInfo {
   version: string;
   commit: string;
-  source_dir: string;
-  upstream: string | null;
-  behind: number;
-  changes: string[];
-  url: string | null;
+  /** Newest release newer than this build. */
+  latest: { tag: string; name: string; prerelease: boolean; url: string } | null;
   error: string | null;
 }

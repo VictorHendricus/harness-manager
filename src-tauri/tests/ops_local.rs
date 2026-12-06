@@ -19,6 +19,7 @@ fn setup() -> (Config, std::path::PathBuf) {
     let cfg = Config {
         machines: vec![MachineConfig { id: "local".into(), label: None, ssh: None }],
         fleet: Some(FleetConfig { path: "~/fleet".into(), skills: None, machine: None }),
+        updates: Default::default(),
     };
     (cfg, home)
 }

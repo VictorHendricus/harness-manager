@@ -14,6 +14,9 @@
 //! path = "~/fleet"         # repo checkout, relative to $HOME on the fleet machine
 //! skills = "skills"        # skills folder inside the repo (default "skills")
 //! machine = "laptop"       # where the checkout lives (default: the local machine)
+//!
+//! [updates]
+//! prereleases = false      # also offer GitHub pre-releases
 //! ```
 
 use anyhow::{Context, Result};
@@ -26,6 +29,15 @@ pub struct Config {
     pub machines: Vec<MachineConfig>,
     #[serde(default)]
     pub fleet: Option<FleetConfig>,
+    #[serde(default)]
+    pub updates: UpdatesConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdatesConfig {
+    /// Also offer pre-releases (betas), not just stable releases.
+    #[serde(default)]
+    pub prereleases: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +100,7 @@ impl Config {
             return Ok(Config {
                 machines: vec![MachineConfig { id: local_hostname(), label: None, ssh: None }],
                 fleet: None,
+                updates: UpdatesConfig::default(),
             });
         }
         let text = std::fs::read_to_string(&path)

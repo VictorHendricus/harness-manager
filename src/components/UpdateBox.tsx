@@ -29,7 +29,7 @@ export function UpdateBox() {
     setPhase("installing");
     setShowLog(false);
     try {
-      const r = await api.updateInstall();
+      const r = await api.updateInstall(info!.latest!.tag);
       setLog(r.log);
       setPhase(r.ok ? "installed" : "failed");
     } catch (e) {
@@ -40,7 +40,8 @@ export function UpdateBox() {
 
   const open = (url: string) => void api.openUrl(url).catch(() => {});
   const short = info?.commit.slice(0, 7);
-  const available = !!info && !info.error && info.behind > 0;
+  const latest = info?.latest ?? null;
+  const available = !!latest;
 
   return (
     <>
@@ -80,15 +81,10 @@ export function UpdateBox() {
       {phase === "idle" && available && !dismissed && (
         <div className="update-card">
           <span>
-            <b>Update available</b>
-            {info.url && (
-              <>
-                {" "}
-                <button className="link" onClick={() => open(info.url!)} title={info.url}>
-                  more
-                </button>
-              </>
-            )}
+            <b>{latest.prerelease ? "Pre-release available" : "Update available"}</b>{" "}
+            <button className="link" onClick={() => open(latest.url)} title={`${latest.name}: release notes`}>
+              more
+            </button>
           </span>
           <div className="update-actions">
             <button className="primary" onClick={install}>
@@ -98,7 +94,7 @@ export function UpdateBox() {
           </div>
         </div>
       )}
-      <div className="update-foot" title={info?.error ?? info?.source_dir ?? ""}>
+      <div className="update-foot" title={info?.error ?? (latest ? `${latest.tag} available` : "")}>
         {info ? (
           <>
             v{info.version}
