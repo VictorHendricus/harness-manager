@@ -13,6 +13,7 @@ import {
   targetsText,
   variantLetter,
 } from "../model";
+import { DeleteSkillDialog } from "./DeleteSkill";
 import { type FleetCtx, TargetPicker } from "./Fleet";
 import { CodeEditor, DiffView } from "./Code";
 import { Markdown } from "./Markdown";
@@ -45,6 +46,7 @@ export function SkillDetail(props: {
   const { setup, scans, sel } = props;
   const row = useMemo(() => skillRows(setup, scans).find((r) => r.name === sel.name), [setup, scans, sel.name]);
   const [tab, setTab] = useState<Tab>("preview");
+  const [deleting, setDeleting] = useState(false);
   const current = row?.copies.find((c) => c.machine === sel.machine && c.copy.location === sel.location);
 
   if (!row || !current) {
@@ -71,10 +73,34 @@ export function SkillDetail(props: {
           <h2>{copy.name}</h2>
           {copy.frontmatter?.description && <p className="description">{copy.frontmatter.description}</p>}
         </div>
-        <button className="icon" onClick={props.onClose} aria-label="Close">
-          ✕
-        </button>
+        <div className="drawer-actions">
+          <button className="icon danger-icon" onClick={() => setDeleting(true)} title="Delete this skill…" aria-label="Delete skill">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.6 9h6.8L12 4M6.8 6.5v4M9.2 6.5v4" />
+            </svg>
+          </button>
+          <button className="icon" onClick={props.onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
       </div>
+      {deleting && (
+        <DeleteSkillDialog
+          setup={setup}
+          row={row}
+          current={current}
+          onClose={() => setDeleting(false)}
+          onDeleted={async (deleted, allOk) => {
+            await Promise.all([...new Set(deleted.map((c) => c.machine))].map(props.onRescan));
+            const repoGone = deleted.some((c) => c.copy.location === FLEET);
+            if (repoGone) await props.fleet.refresh();
+            if (deleted.length === row.copies.length) props.onClose();
+            if (repoGone && allOk) {
+              props.fleet.open({ kind: "commit", message: `Remove ${row.name}` });
+            }
+          }}
+        />
+      )}
 
       <div className="copies">
         <div className="section-label">

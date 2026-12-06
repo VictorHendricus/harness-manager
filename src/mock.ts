@@ -11,11 +11,72 @@ export async function installMockIfBrowser() {
   if (!res.ok) throw new Error("No public/fixture.json: run `cargo run --bin hm -- dump > public/fixture.json`");
   const fx = await res.json();
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  type MockInv = { machine: string; hostname: string; skills: { name: string; location: string; tree_sha: string }[] };
+  const inventories: MockInv[] = fx.inventories;
+  const MOCK_HOSTS = ["ovh-vps", "build-box", "old-nas"];
   mockIPC(async (cmd, args) => {
     const a = args as Record<string, string>;
     switch (cmd) {
       case "get_setup":
         return fx.setup;
+      case "list_ssh_hosts": {
+        await delay(150);
+        const machines: { id: string; ssh: string | null }[] = fx.setup.machines;
+        const aliases = [...new Set([...machines.flatMap((m) => (m.ssh ? [m.ssh] : [])), ...MOCK_HOSTS])];
+        return aliases.map((alias) => ({ alias, aliases: [], added_as: machines.find((m) => m.ssh === alias)?.id ?? null }));
+      }
+      case "probe_host": {
+        await delay(500 + Math.random() * 1200);
+        if (a.dest === "old-nas") throw "ssh connection failed: connect to host 192.168.1.40 port 22: Connection timed out";
+        if (a.dest === "build-box") return { hostname: "build-box", harnesses: [] };
+        return { hostname: `${a.dest}.mock`, harnesses: ["claude-code", "opencode"] };
+      }
+      case "add_machine": {
+        await delay(300);
+        const id = a.dest.replace(/^.*@/, "").split(".")[0].replace(/[^A-Za-z0-9_]/g, "-");
+        const m = { id, label: id, ssh: a.dest };
+        fx.setup.machines.push(m);
+        const template = inventories.find((i) => i.machine !== fx.setup.machines[0].id) ?? inventories[0];
+        inventories.push({ ...structuredClone(template), machine: id, hostname: id });
+        return m;
+      }
+      case "create_skill": {
+        await delay(400);
+        const { name, description, body, targets } = args as unknown as {
+          name: string;
+          description: string;
+          body: string;
+          targets: { machine: string; location: string }[];
+        };
+        return targets.map((t) => {
+          const inv = inventories.find((i) => i.machine === t.machine);
+          if (!inv) return { ...t, ok: false, message: `unknown machine ${t.machine}` };
+          if (inv.skills.some((s) => s.name === name && s.location === t.location))
+            return { ...t, ok: false, message: "a skill with this name already exists there" };
+          const content = `---\nname: ${name}\ndescription: ${description}\n---\n\n${body.trim()}\n`;
+          inv.skills.push({
+            location: t.location,
+            name,
+            dir: `/home/mock/${t.location}/${name}`,
+            real_dir: null,
+            md_sha: `mock-${name}`,
+            tree_sha: `mock-${name}`,
+            mtime: Math.floor(Date.now() / 1000),
+            file_count: 1,
+            content,
+            frontmatter: { name, description, machines: null, source: null, source_tree: null, raw: "", error: null },
+            managed_by: null,
+            lints: [],
+          } as MockInv["skills"][number]);
+          return { ...t, ok: true, message: "created" };
+        });
+      }
+      case "remove_skill": {
+        await delay(300);
+        const inv = inventories.find((i) => i.machine === a.machine);
+        if (inv) inv.skills = inv.skills.filter((s) => !(s.name === a.skill && s.location === a.location));
+        return { status: "ok", sha: "", backup: "~/.local/state/harness-manager/backups/mock" };
+      }
       case "scan_machine": {
         await delay(300);
         const inv = fx.inventories.find((i: { machine: string }) => i.machine === a.machine);

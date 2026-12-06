@@ -15,6 +15,11 @@ Supported harnesses: **Claude Code**, **Codex**, **OpenCode**, **Antigravity** (
   manifest) and lint problems are flagged.
 - **Skill detail**: rendered preview, edit `SKILL.md`, side-by-side diff with any other copy,
   file browser, and **Copy to…**, which pushes the whole skill folder to other machines or directories.
+- **New skill** (button above the matrix): write a skill (name, description, instructions) and tick the
+  folders to install it in: any machine's harness folders, and the fleet repo. It never overwrites an
+  existing skill.
+- **Delete** (trash icon in the skill detail): pick which copies to delete, on which machines. Each folder is
+  backed up first; a copy that changed since the last scan is skipped.
 - **Instructions**: every global `CLAUDE.md` / `AGENTS.md` per machine, with a token estimate,
   preview, edit and diff.
 
@@ -115,6 +120,12 @@ id = "server"
 ssh = "server"         # alias from ~/.ssh/config, or user@host
 ```
 
+Instead of editing the file, click **+** next to *Machines* in the sidebar. The app lists the hosts in
+`~/.ssh/config` (following `Include`), connects to each over SSH, shows which harnesses it found, and
+**Add** appends the machine to `config.toml` (your comments and other settings are kept). A host you have
+not named in ssh config can be checked by typing `user@host`. Only hosts that answer without a password
+prompt can be added.
+
 Remote machines need only `sh`, coreutils, `tar` and `base64`; nothing gets installed on them.
 SSH runs through the system `ssh` with `BatchMode=yes` and a ControlMaster socket, so keys must
 be loaded in an agent. If `SSH_AUTH_SOCK` is unset (e.g. a compositor started from a TTY), the
@@ -189,7 +200,8 @@ until then the app falls back to building from source.
 ```
 src/                    React UI (CodeMirror 6 editor + merge view, marked + DOMPurify)
 src-tauri/src/
-  config.rs             machines from config.toml
+  config.rs             machines from config.toml; appends a new machine to it
+  discover.rs           hosts from ~/.ssh/config (the Add machines dialog)
   host.rs               transport: run a POSIX script locally (`sh -s`) or via `ssh dest sh -s`
   harness/              one adapter per harness: where it reads instructions and skills
     claude.rs codex.rs opencode.rs antigravity.rs
