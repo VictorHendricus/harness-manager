@@ -20,7 +20,11 @@ APP="$APPS/Harness Manager.app"
 DESKTOP="$SHARE/applications/harness-manager.desktop"
 ICON="$SHARE/icons/hicolor/128x128/apps/harness-manager.png"
 
-say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
+else
+  say() { printf '==> %s\n' "$*"; }
+fi
 
 case "${1:-}" in
   --uninstall)
