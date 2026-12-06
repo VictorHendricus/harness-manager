@@ -46,7 +46,10 @@ What `install.sh` installs for the current user:
 | App | `~/.local/bin/harness-manager` + desktop entry and icon in `~/.local/share` | `~/Applications/Harness Manager.app` |
 | CLI | `~/.local/bin/hm` | `~/.local/bin/hm` |
 
-To update, run `./install.sh --update` (or `hm update --install`; `hm update` only checks), which pulls the latest commits (fast-forward only), rebuilds and
+The app checks its source checkout for new commits at startup. When there are any, the sidebar shows
+**Update available** with a link to the changes on GitHub, and **Update** rebuilds in the background and offers a restart.
+
+From the terminal, run `./install.sh --update` (or `hm update --install`; `hm update` only checks), which pulls the latest commits (fast-forward only), rebuilds and
 reinstalls. `./install.sh --uninstall` removes what it installed and leaves your config alone.
 
 The app runs `ssh`, `git` and (for skills.sh installs) `npx` itself. A macOS app started from Finder does not
