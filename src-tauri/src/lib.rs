@@ -253,6 +253,11 @@ fn update_relaunch(app: tauri::AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
+#[tauri::command]
+fn open_url(url: String) -> CmdResult<()> {
+    update::open_url(&url).map_err(err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -278,7 +283,8 @@ pub fn run() {
             registry_import,
             update_check,
             update_install,
-            update_relaunch
+            update_relaunch,
+            open_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

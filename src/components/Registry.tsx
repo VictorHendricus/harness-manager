@@ -195,9 +195,9 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
                 </div>
                 <span className="muted small num">{h.installs}</span>
                 {h.url && (
-                  <a className="small" href={h.url} target="_blank" rel="noreferrer">
+                  <button className="link small" onClick={() => void api.openUrl(h.url!).catch(() => {})}>
                     skills.sh
-                  </a>
+                  </button>
                 )}
                 <button
                   onClick={() => {

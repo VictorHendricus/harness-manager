@@ -59,6 +59,15 @@ export async function installMockIfBrowser() {
       case "fleet_pull":
         await delay(400);
         return { ok: true, message: "Committed abc1234 (mock)" };
+      case "update_check":
+        await delay(400);
+        return { version: "0.1.0", commit: "b318d292d3aa", source_dir: "~/src/harness-manager", upstream: "origin/main", behind: 3, changes: [], url: "https://github.com/VictorHendricus/harness-manager/compare/b318d292d3aa...main", error: null };
+      case "update_install":
+        await delay(2500);
+        return { ok: true, log: "==> Installed (mock)" };
+      case "update_relaunch":
+      case "open_url":
+        return null;
       case "registry_search":
         await delay(500);
         return [

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type FleetStatus, type Setup, api } from "./api";
 import { type ScanState, inventoryOf, skillRows } from "./model";
+import { UpdateBox } from "./components/UpdateBox";
 import { type FleetCtx, type FleetDialog, FleetBar, FleetDialogHost } from "./components/Fleet";
 import { InstructionsView } from "./components/InstructionsView";
 import { SkillDetail } from "./components/SkillDetail";
@@ -130,6 +131,8 @@ export default function App() {
         >
           Rescan all
         </button>
+        <div className="sp" />
+        <UpdateBox />
       </aside>
       <main className="main">
         {view === "skills" ? (

@@ -23,6 +23,8 @@ pub struct UpdateInfo {
     pub behind: u32,
     /// Subjects of the newest upstream commits (at most 8).
     pub changes: Vec<String>,
+    /// Web page showing what changed (GitHub compare view), when the remote is on GitHub.
+    pub url: Option<String>,
     pub error: Option<String>,
 }
 
@@ -74,6 +76,7 @@ pub async fn check() -> UpdateInfo {
         upstream: None,
         behind: 0,
         changes: vec![],
+        url: None,
         error: None,
     };
     if let Err(e) = check_into(&mut info).await {
@@ -103,8 +106,52 @@ async fn check_into(info: &mut UpdateInfo) -> Result<()> {
             .map(String::from)
             .collect();
     }
+    if let Ok(remote_url) = git(&["remote", "get-url", &remote], 10).await {
+        let branch = upstream.split_once('/').map(|(_, b)| b).unwrap_or("main");
+        info.url = github_web(&remote_url).map(|w| {
+            if info.behind > 0 { format!("{w}/compare/{}...{branch}", &COMMIT[..COMMIT.len().min(12)]) } else { w }
+        });
+    }
     info.upstream = Some(upstream);
     Ok(())
+}
+
+/// `https://github.com/o/r(.git)` or `git@github.com:o/r(.git)` -> `https://github.com/o/r`.
+fn github_web(remote: &str) -> Option<String> {
+    let path = remote
+        .trim()
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.trim().strip_prefix("git@github.com:"))
+        .or_else(|| remote.trim().strip_prefix("ssh://git@github.com/"))?;
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
+    (path.split('/').count() == 2).then(|| format!("https://github.com/{path}"))
+}
+
+/// Open an https URL in the default browser.
+pub fn open_url(url: &str) -> Result<()> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("refusing to open {url:?}");
+    }
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("could not run {opener}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn github_urls() {
+        use super::github_web;
+        assert_eq!(github_web("https://github.com/o/r.git").as_deref(), Some("https://github.com/o/r"));
+        assert_eq!(github_web("git@github.com:o/r.git").as_deref(), Some("https://github.com/o/r"));
+        assert_eq!(github_web("https://gitlab.com/o/r"), None);
+    }
 }
 
 #[derive(Debug, Serialize)]

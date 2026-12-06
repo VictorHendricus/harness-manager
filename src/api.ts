@@ -172,6 +172,10 @@ export const api = {
   fleetSetTargets: (skill: string, targets: string[]) => invoke<WriteOutcome>("fleet_set_targets", { skill, targets }),
   fleetPlan: (only: string | null) => invoke<FleetPlan>("fleet_plan", { only }),
   fleetApply: (actions: FleetAction[]) => invoke<ActionResult[]>("fleet_apply", { actions }),
+  updateCheck: () => invoke<UpdateInfo>("update_check"),
+  updateInstall: () => invoke<{ ok: boolean; log: string }>("update_install"),
+  updateRelaunch: () => invoke<void>("update_relaunch"),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   registrySearch: (query: string) => invoke<RegistryHit[]>("registry_search", { query }),
   registryFetch: (source: string) => invoke<RegistryFetched>("registry_fetch", { source }),
   registryImport: (args: { id: string; source: string; items: { name: string; expected_tree: string | null }[]; targets: string[] }) =>
@@ -224,4 +228,15 @@ export function relTime(unixSecs: number) {
   if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
   if (d < 86400 * 30) return `${Math.floor(d / 86400)}d ago`;
   return new Date(unixSecs * 1000).toISOString().slice(0, 10);
+}
+
+export interface UpdateInfo {
+  version: string;
+  commit: string;
+  source_dir: string;
+  upstream: string | null;
+  behind: number;
+  changes: string[];
+  url: string | null;
+  error: string | null;
 }
