@@ -25,33 +25,42 @@ via a temp file and rename (writing through symlinks).
 
 ## Install
 
-Supported: **Arch Linux** and **macOS** (other Linux distributions should work too).
-
-Requirements:
-
-- Rust (stable) and Node.js 20+ with pnpm
-- Arch: `sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl libappindicator-gtk3 librsvg`
-- macOS: Xcode Command Line Tools (`xcode-select --install`)
+Supported: **Arch Linux** (x86_64) and **macOS** (Apple Silicon and Intel). Other Linux distributions should work too.
 
 ```sh
-git clone https://github.com/VictorHendricus/harness-manager.git
-cd harness-manager
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/VictorHendricus/harness-manager/main/install.sh | sh
 ```
 
-What `install.sh` installs for the current user:
+This downloads the latest release build. On Linux the app needs WebKitGTK, which most desktops already have
+(Arch: `sudo pacman -S --needed webkit2gtk-4.1`). macOS needs nothing extra.
 
 | | Linux | macOS |
 |---|---|---|
 | App | `~/.local/bin/harness-manager` + desktop entry and icon in `~/.local/share` | `~/Applications/Harness Manager.app` |
 | CLI | `~/.local/bin/hm` | `~/.local/bin/hm` |
 
+A specific version: `… | sh -s -- --version v0.3.0`. Uninstall: `… | sh -s -- --uninstall` (your config is kept).
+
+### From source
+
+Needs Rust (stable), Node.js 20+ with pnpm, and the
+[Tauri system dependencies](https://v2.tauri.app/start/prerequisites/)
+(Arch: `sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl libappindicator-gtk3 librsvg`;
+macOS: `xcode-select --install`).
+
+```sh
+git clone https://github.com/VictorHendricus/harness-manager.git
+cd harness-manager
+./install.sh            # builds this checkout and installs it
+./install.sh --update   # later: pull main and rebuild (includes unreleased commits)
+```
+
 ### Updates
 
 Updates come from [GitHub Releases](https://github.com/VictorHendricus/harness-manager/releases). At startup the app
 asks GitHub for the newest release; when it is newer than the running version, the sidebar shows **Update available**
-with a **more** link to the release notes. **Update** builds that release's tag from a clean clone in
-`~/.cache/harness-manager/src` (kept between updates, so later builds are faster), installs it, and offers a restart.
+with a **more** link to the release notes. **Update** downloads that release's build, installs it, and offers a
+restart. (If a release has no build for your platform, it builds the tag from source in `~/.cache/harness-manager/src`.)
 From the terminal: `hm update` checks and `hm update --install` installs.
 
 Pre-releases (betas) are skipped unless you opt in, in `~/.config/harness-manager/config.toml`:
@@ -61,11 +70,37 @@ Pre-releases (betas) are skipped unless you opt in, in `~/.config/harness-manage
 prereleases = true
 ```
 
-`./install.sh --update` is for development. It pulls `main` into the checkout you run it from and installs that,
-including unreleased commits. `./install.sh --uninstall` removes what was installed and leaves your config alone.
-
 The app runs `ssh`, `git` and (for skills.sh installs) `npx` itself. A macOS app started from Finder does not
 get your shell's `PATH`, so Node is looked up in Homebrew, mise, volta, nvm and bun locations.
+
+## Give to your agent
+
+Paste this to a coding agent (Claude Code, Codex, OpenCode, …) on the machine you will run the app from:
+
+````text
+Set up Harness Manager (https://github.com/VictorHendricus/harness-manager) for me:
+
+1. Install it: curl -fsSL https://raw.githubusercontent.com/VictorHendricus/harness-manager/main/install.sh | sh
+   On Linux, if it reports missing libraries, install WebKitGTK 4.1 with the system package manager
+   (Arch: pacman -S --needed webkit2gtk-4.1) and ask me before using sudo.
+2. Find the machines to manage: this one, plus hosts in ~/.ssh/config. Show me the list and ask which to include.
+   For each remote one, check that `ssh -o BatchMode=yes <host> true` works without a password prompt.
+   Do not change SSH keys, sshd or firewall settings.
+3. Write ~/.config/harness-manager/config.toml: one [[machines]] entry per machine, `id` = short name,
+   `ssh` = the ~/.ssh/config alias (omit `ssh` for this machine). Example:
+     [[machines]]
+     id = "laptop"
+     [[machines]]
+     id = "server"
+     ssh = "server"
+4. Ask me whether I keep a git repo of skills to sync across machines. If yes, add
+     [fleet]
+     path = "~/<repo path relative to home>"
+   (skills live in its `skills/` folder; see the "Fleet repo" section of the README).
+5. Verify with `hm scan` (every machine listed, harnesses detected) and, if a fleet repo is set, `hm fleet`
+   (a dry run: it changes nothing). Report what it found. Do not run `hm deploy` without asking me.
+6. Tell me how to open the app (Harness Manager in the app launcher, or `harness-manager`).
+````
 
 ## Setup
 
@@ -125,16 +160,6 @@ Node.js must be available on the fleet machine. The app looks in mise, volta, nv
 
 ## Development
 
-### Releasing
-
-```sh
-scripts/release.sh 0.3.0          # stable: every installed app offers it
-scripts/release.sh 0.3.0-beta.1   # pre-release: only apps with prereleases = true
-```
-
-The script bumps the version in `package.json`, `tauri.conf.json` and `Cargo.toml`, commits, tags `v<version>`, pushes,
-and creates the GitHub Release with notes generated from the commits since the previous release.
-
 ```sh
 pnpm install
 pnpm tauri dev                     # run the app with hot reload
@@ -147,6 +172,18 @@ cargo run --bin hm -- scan         # CLI: per-machine inventory
 cargo run --bin hm -- drift        # CLI: skills whose copies differ
 ```
 
+### Releasing
+
+```sh
+scripts/release.sh 0.3.0          # stable: every installed app offers it
+scripts/release.sh 0.3.0-beta.1   # pre-release: only apps with prereleases = true
+```
+
+The script bumps the version in `package.json`, `tauri.conf.json` and `Cargo.toml`, commits, tags `v<version>`, pushes,
+and creates the GitHub Release with notes generated from the commits since the previous release. Publishing the release
+starts the `release` workflow, which builds the Linux and macOS archives and attaches them to it (about 10 minutes);
+until then the app falls back to building from source.
+
 ## Architecture
 
 ```
@@ -155,11 +192,13 @@ src-tauri/src/
   config.rs             machines from config.toml
   host.rs               transport: run a POSIX script locally (`sh -s`) or via `ssh dest sh -s`
   harness/              one adapter per harness: where it reads instructions and skills
-    claude.rs codex.rs opencode.rs
+    claude.rs codex.rs opencode.rs antigravity.rs
   scan.rs               builds one scan script per machine (one round trip), parses records
   skill.rs              frontmatter parsing and lints
   ops.rs                hash-checked writes, folder sync, file listing
   lib.rs                Tauri commands
+  registry.rs           skills.sh search, staging fetch and import
+  update.rs             release check and self-update
   bin/hm.rs             CLI companion
 ```
 

@@ -1,0 +1,82 @@
+# Builds the app for Linux and macOS and attaches the archives to the GitHub Release.
+# Runs when a release is published (scripts/release.sh), or manually for an existing tag.
+name: Release builds
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag, e.g. v0.3.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: harness-manager-linux-x86_64.tar.gz
+          - os: macos-14
+            asset: harness-manager-macos-universal.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf build-essential libssl-dev
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pnpm tauri build --no-bundle
+          (cd src-tauri && cargo build --release --bin hm)
+          d=harness-manager
+          mkdir -p "$d"
+          cp src-tauri/target/release/harness-manager src-tauri/target/release/hm "$d/"
+          cp src-tauri/icons/128x128.png "$d/harness-manager.png"
+          tar czf "${{ matrix.asset }}" "$d"
+
+      - name: Build (macOS universal)
+        if: runner.os == 'macOS'
+        run: |
+          pnpm tauri build --bundles app --target universal-apple-darwin
+          (cd src-tauri && cargo build --release --bin hm --target aarch64-apple-darwin && cargo build --release --bin hm --target x86_64-apple-darwin)
+          d=harness-manager
+          mkdir -p "$d"
+          cp -R "src-tauri/target/universal-apple-darwin/release/bundle/macos/Harness Manager.app" "$d/"
+          lipo -create -output "$d/hm" src-tauri/target/aarch64-apple-darwin/release/hm src-tauri/target/x86_64-apple-darwin/release/hm
+          codesign --force --sign - "$d/hm"
+          tar czf "${{ matrix.asset }}" "$d"
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "${{ matrix.asset }}" --clobber

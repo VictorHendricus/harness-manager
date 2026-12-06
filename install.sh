@@ -1,16 +1,23 @@
 #!/bin/sh
-# Build and install Harness Manager for the current user.
+# Install Harness Manager for the current user.
 #
-#   ./install.sh              build and install
-#   ./install.sh --update     git pull --ff-only, then build and install
+#   curl -fsSL https://raw.githubusercontent.com/VictorHendricus/harness-manager/main/install.sh | sh
+#       download the latest release build (Linux x86_64, macOS)
+#   curl -fsSL …/install.sh | sh -s -- --version v0.3.0
+#       a specific release
+#
+# Inside a clone of the repository:
+#   ./install.sh              build this checkout from source
+#   ./install.sh --update     git pull --ff-only, then build from source (development)
+#   ./install.sh --binary     download the release build instead of building
 #   ./install.sh --uninstall  remove the installed files (config is kept)
 #
-# Linux (Arch is the main target): installs ~/.local/bin/harness-manager plus a desktop entry.
-# macOS: installs "Harness Manager.app" into ~/Applications.
-# Both: the `hm` CLI goes to ~/.local/bin. PREFIX overrides ~/.local.
+# Installs: Linux  ~/.local/bin/harness-manager + desktop entry and icon
+#           macOS  ~/Applications/Harness Manager.app
+#           both   ~/.local/bin/hm (CLI). PREFIX overrides ~/.local.
 set -eu
 
-cd "$(dirname "$0")"
+REPO=VictorHendricus/harness-manager
 PREFIX=${PREFIX:-"$HOME/.local"}
 BIN="$PREFIX/bin"
 SHARE=${XDG_DATA_HOME:-"$HOME/.local/share"}
@@ -25,58 +32,55 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
 else
   say() { printf '==> %s\n' "$*"; }
 fi
+die() { echo "error: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required"; }
 
-case "${1:-}" in
-  --uninstall)
-    rm -f "$BIN/harness-manager" "$BIN/hm" "$DESKTOP" "$ICON"
-    rm -rf "$APP"
-    say "Removed. Config in ~/.config/harness-manager was left in place."
-    exit 0 ;;
-  --update)
-    say "Pulling latest changes"
-    git pull --ff-only ;;
-  "") ;;
-  *) echo "usage: $0 [--update | --uninstall]" >&2; exit 2 ;;
-esac
-
-for tool in cargo pnpm; do
-  command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool is required" >&2; exit 1; }
+mode=""; version=""; update=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --binary) mode=binary ;;
+    --source) mode=source ;;
+    --version) [ $# -ge 2 ] || die "--version needs a tag"; version=$2; shift ;;
+    --update) update=1 ;;
+    --uninstall)
+      rm -f "$BIN/harness-manager" "$BIN/hm" "$DESKTOP" "$ICON"
+      rm -rf "$APP"
+      say "Removed. Config in ~/.config/harness-manager was left in place."
+      exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0" 2>/dev/null || echo "see https://github.com/$REPO"; exit 0 ;;
+    *) die "unknown option $1 (try --help)" ;;
+  esac
+  shift
 done
 
-say "Installing JS dependencies"
-pnpm install --frozen-lockfile
-
-say "Building (release)"
-if [ "$OS" = Darwin ]; then
-  pnpm tauri build --bundles app
-else
-  pnpm tauri build --no-bundle
+# A clone of the repo next to this script means a source install by default.
+SRC=""
+if [ -f "$0" ] && [ -f "$(dirname "$0")/src-tauri/Cargo.toml" ]; then
+  SRC=$(cd "$(dirname "$0")" && pwd)
 fi
-( cd src-tauri && cargo build --release --bin hm )
+[ -n "$mode" ] || mode=$([ -n "$SRC" ] && echo source || echo binary)
+[ "$mode" = source ] && [ -z "$SRC" ] && die "--source needs a clone: git clone https://github.com/$REPO"
 
 # Copy to a temp name and rename, so a running instance keeps working.
 put() { install -m 755 "$1" "$2.new.$$" && mv -f "$2.new.$$" "$2"; }
 
-mkdir -p "$BIN"
-put src-tauri/target/release/hm "$BIN/hm"
-
-if [ "$OS" = Darwin ]; then
-  say "Installing to $APP"
-  mkdir -p "$APPS"
-  rm -rf "$APP.new"
-  cp -R "src-tauri/target/release/bundle/macos/Harness Manager.app" "$APP.new"
-  rm -rf "$APP"; mv "$APP.new" "$APP"
-  # Locally built, so no quarantine flag; clear it anyway in case the tree was downloaded.
-  xattr -dr com.apple.quarantine "$APP" 2>/dev/null || :
-else
-  say "Installing to $BIN"
-  put src-tauri/target/release/harness-manager "$BIN/harness-manager"
-fi
-
-if [ "$OS" = Linux ]; then
-  mkdir -p "$(dirname "$DESKTOP")" "$(dirname "$ICON")"
-  install -m 644 src-tauri/icons/128x128.png "$ICON"
-  cat > "$DESKTOP" <<DESK
+# install_files <app binary or .app bundle> <hm binary> <128px icon>
+install_files() {
+  mkdir -p "$BIN"
+  put "$2" "$BIN/hm"
+  if [ "$OS" = Darwin ]; then
+    say "Installing to $APP"
+    mkdir -p "$APPS"
+    rm -rf "$APP.new"
+    cp -R "$1" "$APP.new"
+    rm -rf "$APP"; mv "$APP.new" "$APP"
+    xattr -dr com.apple.quarantine "$APP" 2>/dev/null || :
+  else
+    say "Installing to $BIN"
+    put "$1" "$BIN/harness-manager"
+    mkdir -p "$(dirname "$DESKTOP")" "$(dirname "$ICON")"
+    install -m 644 "$3" "$ICON"
+    cat > "$DESKTOP" <<DESK
 [Desktop Entry]
 Type=Application
 Name=Harness Manager
@@ -86,8 +90,59 @@ Icon=harness-manager
 Terminal=false
 Categories=Development;
 DESK
-  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$DESKTOP")" || :
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$DESKTOP")" || :
+    if command -v ldd >/dev/null 2>&1 && ldd "$BIN/harness-manager" 2>/dev/null | grep -q "not found"; then
+      say "Missing system libraries:"
+      ldd "$BIN/harness-manager" | grep "not found" | sed 's/^/    /'
+      echo "    Arch: sudo pacman -S --needed webkit2gtk-4.1    Debian/Ubuntu: sudo apt install libwebkit2gtk-4.1-0"
+    fi
+  fi
+}
+
+if [ "$mode" = binary ]; then
+  need curl; need tar
+  case "$OS-$(uname -m)" in
+    Linux-x86_64) asset=harness-manager-linux-x86_64.tar.gz ;;
+    Darwin-*) asset=harness-manager-macos-universal.tar.gz ;;
+    *) die "no prebuilt build for $OS $(uname -m); clone the repo and run ./install.sh to build from source" ;;
+  esac
+  if [ -n "$version" ]; then
+    url="https://github.com/$REPO/releases/download/$version/$asset"
+  else
+    url="https://github.com/$REPO/releases/latest/download/$asset"
+  fi
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  say "Downloading ${version:-the latest release}"
+  curl -fsSL -o "$tmp/hm.tar.gz" "$url" || die "download failed: $url"
+  tar xzf "$tmp/hm.tar.gz" -C "$tmp"
+  d="$tmp/harness-manager"
+  if [ "$OS" = Darwin ]; then
+    install_files "$d/Harness Manager.app" "$d/hm" ""
+  else
+    install_files "$d/harness-manager" "$d/hm" "$d/harness-manager.png"
+  fi
+else
+  cd "$SRC"
+  if [ -n "$update" ]; then
+    say "Pulling latest changes"
+    git pull --ff-only
+  fi
+  need cargo; need pnpm
+  say "Installing JS dependencies"
+  pnpm install --frozen-lockfile
+  say "Building (release)"
+  if [ "$OS" = Darwin ]; then
+    pnpm tauri build --bundles app
+  else
+    pnpm tauri build --no-bundle
+  fi
+  ( cd src-tauri && cargo build --release --bin hm )
+  if [ "$OS" = Darwin ]; then
+    install_files "src-tauri/target/release/bundle/macos/Harness Manager.app" src-tauri/target/release/hm ""
+  else
+    install_files src-tauri/target/release/harness-manager src-tauri/target/release/hm src-tauri/icons/128x128.png
+  fi
 fi
 
 case ":$PATH:" in *":$BIN:"*) ;; *) say "Note: $BIN is not on your PATH" ;; esac
-say "Installed $(git describe --always --dirty 2>/dev/null || echo)"
+say "Installed $("$BIN/hm" version 2>/dev/null || echo)"

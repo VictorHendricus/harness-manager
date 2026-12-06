@@ -1,9 +1,9 @@
 //! Self-update through GitHub Releases.
 //!
 //! `check` asks the Releases API for the newest release (stable only, unless
-//! `[updates] prereleases = true`). `install` builds that release's tag from a clean
-//! clone in `~/.cache/harness-manager/src` with `install.sh`, so updates never touch a
-//! development checkout. The clone is kept, which makes later builds incremental.
+//! `[updates] prereleases = true`). `install` downloads the build attached to that
+//! release (`install.sh --binary`); without one for this platform it builds the tag from a
+//! clean clone in `~/.cache/harness-manager/src`, never touching a development checkout.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -173,26 +173,34 @@ pub struct InstallResult {
     pub log: String,
 }
 
-/// Build and install release `tag` from a clean clone.
+/// Install release `tag`: prebuilt download, or a source build as fallback.
 pub async fn install(tag: &str) -> Result<InstallResult> {
     if !tag.starts_with('v') || !tag.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
         bail!("invalid release tag {tag:?}");
     }
     let dir = build_dir();
+    // Prefer the prebuilt archive attached to the release (install.sh --binary from that tag);
+    // fall back to building the tag from a clean clone when there is none for this platform.
     let script = r#"set -eu
-repo=$1; tag=$2; d=$3
+repo=$1; tag=$2; d=$3; slug=$4
+f=$(mktemp)
+if curl -fsSL "https://raw.githubusercontent.com/$slug/$tag/install.sh" -o "$f" && sh "$f" --binary --version "$tag"; then
+  rm -f "$f"; exit 0
+fi
+rm -f "$f"
+echo "==> No prebuilt build for this platform; building $tag from source"
 if [ ! -d "$d/.git" ]; then rm -rf "$d"; mkdir -p "$(dirname "$d")"; git clone --quiet "$repo" "$d"; fi
 cd "$d"
 git remote set-url origin "$repo"
 git fetch --quiet --force --tags origin
 git checkout --quiet --force --detach "refs/tags/$tag"
 git clean --quiet -fd
-echo "==> Building $tag"
-sh ./install.sh
+sh ./install.sh --source
 "#;
     let fut = Command::new("sh")
         .args(["-c", script, "sh", &format!("{REPO}.git"), tag])
         .arg(&dir)
+        .arg(repo_slug()?)
         .env("PATH", tool_path())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("NO_COLOR", "1")
