@@ -131,12 +131,13 @@ else
   say "Installing JS dependencies"
   pnpm install --frozen-lockfile
   say "Building (release)"
+  # Build hm first: the macOS bundler packs every binary of the crate.
+  ( cd src-tauri && cargo build --release --bin hm )
   if [ "$OS" = Darwin ]; then
     pnpm tauri build --bundles app
   else
     pnpm tauri build --no-bundle
   fi
-  ( cd src-tauri && cargo build --release --bin hm )
   if [ "$OS" = Darwin ]; then
     install_files "src-tauri/target/release/bundle/macos/Harness Manager.app" src-tauri/target/release/hm ""
   else

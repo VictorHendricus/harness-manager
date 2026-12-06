@@ -67,12 +67,16 @@ jobs:
       - name: Build (macOS universal)
         if: runner.os == 'macOS'
         run: |
-          pnpm tauri build --bundles app --target universal-apple-darwin
+          # The bundler also packs every [[bin]], so hm must exist as a universal binary first.
           (cd src-tauri && cargo build --release --bin hm --target aarch64-apple-darwin && cargo build --release --bin hm --target x86_64-apple-darwin)
+          u=src-tauri/target/universal-apple-darwin/release
+          mkdir -p "$u"
+          lipo -create -output "$u/hm" src-tauri/target/aarch64-apple-darwin/release/hm src-tauri/target/x86_64-apple-darwin/release/hm
+          pnpm tauri build --bundles app --target universal-apple-darwin
           d=harness-manager
           mkdir -p "$d"
-          cp -R "src-tauri/target/universal-apple-darwin/release/bundle/macos/Harness Manager.app" "$d/"
-          lipo -create -output "$d/hm" src-tauri/target/aarch64-apple-darwin/release/hm src-tauri/target/x86_64-apple-darwin/release/hm
+          cp -R "$u/bundle/macos/Harness Manager.app" "$d/"
+          cp "$u/hm" "$d/hm"
           codesign --force --sign - "$d/hm"
           tar czf "${{ matrix.asset }}" "$d"
 
