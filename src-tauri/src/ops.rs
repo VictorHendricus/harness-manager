@@ -1,0 +1,293 @@
+//! Write operations. Every write:
+//!
+//! 1. only targets a known harness location (paths are built here, never taken from the UI),
+//! 2. checks the target still has the hash the UI last saw (optimistic concurrency),
+//! 3. backs the old version up to `~/.local/state/harness-manager/backups/<timestamp>/` on
+//!    the target machine, and
+//! 4. replaces the file/folder via a temp copy + rename, writing through symlinks.
+
+use crate::config::Config;
+use crate::harness::{self, Location, LocationKind};
+use crate::host::{CONFLICT_EXIT, Host, PRELUDE, ScriptError, sq};
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use serde::Serialize;
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WriteOutcome {
+    Ok { sha: String, backup: Option<String> },
+    /// The target changed since it was scanned; nothing was written.
+    Conflict { current: String },
+}
+
+fn location(cfg: &Config, machine: &str, id: &str, kind: LocationKind) -> Result<Location> {
+    let loc = harness::locations_for(cfg, machine)
+        .into_iter()
+        .find(|l| l.id == id)
+        .with_context(|| format!("unknown location `{id}` on {machine}"))?;
+    if loc.kind != kind {
+        bail!("location `{id}` is not a {kind:?} location");
+    }
+    Ok(loc)
+}
+
+pub(crate) fn check_skill_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\0')
+        || name.contains('\n')
+    {
+        bail!("invalid skill name `{name}`");
+    }
+    Ok(())
+}
+
+fn heredoc_b64(data: &[u8]) -> String {
+    let enc = base64::engine::general_purpose::STANDARD.encode(data);
+    let mut out = String::with_capacity(enc.len() + enc.len() / 76 + 1);
+    for chunk in enc.as_bytes().chunks(76) {
+        out.push_str(std::str::from_utf8(chunk).unwrap());
+        out.push('\n');
+    }
+    out
+}
+
+pub(crate) const BACKUP_FN: &str = r#"
+BK="$H/.local/state/harness-manager/backups/$(date +%Y%m%dT%H%M%S)-$$"
+backup() { mkdir -p "$BK$(dirname "$1")" && cp -pR "$1" "$BK$1" && printf 'BACKUP\t%s\n' "$BK$1"; }
+"#;
+
+fn parse_outcome(out: Vec<u8>) -> WriteOutcome {
+    let text = String::from_utf8_lossy(&out);
+    let mut sha = String::new();
+    let mut backup = None;
+    for line in text.lines() {
+        if let Some(s) = line.strip_prefix("OK\t") {
+            sha = s.to_string();
+        } else if let Some(b) = line.strip_prefix("BACKUP\t") {
+            backup = Some(b.to_string());
+        }
+    }
+    WriteOutcome::Ok { sha, backup }
+}
+
+pub(crate) async fn run_write(host: &Host, script: &str) -> Result<WriteOutcome> {
+    match host.run(script, TIMEOUT).await {
+        Ok(out) => Ok(parse_outcome(out)),
+        Err(e) => match e.downcast_ref::<ScriptError>() {
+            Some(se) if se.code == Some(CONFLICT_EXIT) => Ok(WriteOutcome::Conflict {
+                current: se.stderr.trim().trim_start_matches("CONFLICT").trim().to_string(),
+            }),
+            _ => Err(e),
+        },
+    }
+}
+
+/// Replace one file. `expected` is the sha the caller last saw (`None` = file must not exist).
+fn write_file_script(path_expr: &str, content: &[u8], expected: Option<&str>) -> String {
+    format!(
+        r#"{PRELUDE}{BACKUP_FN}
+set -e
+f={path_expr}
+[ -L "$f" ] && f=$(readlink -f "$f")
+exp={exp}
+cur=""; [ -f "$f" ] && cur=$(sha < "$f")
+if [ "$cur" != "$exp" ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
+[ -f "$f" ] && backup "$f"
+mkdir -p "$(dirname "$f")"
+tmp="$f.hm-tmp.$$"
+base64 -d > "$tmp" <<'HM_EOF'
+{data}HM_EOF
+if [ -f "$f" ]; then chmod "$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")" "$tmp" 2>/dev/null || true; fi
+mv -f "$tmp" "$f"
+printf 'OK\t%s\n' "$(sha < "$f")"
+"#,
+        exp = sq(expected.unwrap_or("")),
+        data = heredoc_b64(content),
+    )
+}
+
+pub async fn write_instructions(
+    cfg: &Config,
+    machine: &str,
+    location_id: &str,
+    content: &str,
+    expected: Option<&str>,
+) -> Result<WriteOutcome> {
+    let loc = location(cfg, machine, location_id, LocationKind::Instructions)?;
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let path = format!("\"$H\"/{}", sq(&loc.home_rel));
+    run_write(&host, &write_file_script(&path, content.as_bytes(), expected)).await
+}
+
+pub async fn write_skill_md(
+    cfg: &Config,
+    machine: &str,
+    location_id: &str,
+    skill: &str,
+    content: &str,
+    expected: Option<&str>,
+) -> Result<WriteOutcome> {
+    check_skill_name(skill)?;
+    let loc = location(cfg, machine, location_id, LocationKind::SkillsDir)?;
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let path = format!("\"$H\"/{}/{}/SKILL.md", sq(&loc.home_rel), sq(skill));
+    run_write(&host, &write_file_script(&path, content.as_bytes(), expected)).await
+}
+
+/// Copy a whole skill folder from one machine/location to another.
+/// `expected_tree` is the destination's tree hash as last seen (`None` = must not exist).
+pub async fn sync_skill(
+    cfg: &Config,
+    src_machine: &str,
+    src_location: &str,
+    skill: &str,
+    dst_machine: &str,
+    dst_location: &str,
+    expected_tree: Option<&str>,
+) -> Result<WriteOutcome> {
+    check_skill_name(skill)?;
+    let src_loc = location(cfg, src_machine, src_location, LocationKind::SkillsDir)?;
+    let dst_loc = location(cfg, dst_machine, dst_location, LocationKind::SkillsDir)?;
+    if src_machine == dst_machine && src_location == dst_location {
+        bail!("source and destination are the same");
+    }
+
+    let src_host = Host::for_machine(cfg.machine(src_machine)?);
+    let pack = format!(
+        r#"{PRELUDE}
+set -e
+d="$H"/{rel}/{name}
+[ -f "$d/SKILL.md" ] || {{ echo "no such skill: $d" >&2; exit 1; }}
+tar czf - -C "$d" --exclude='./.*' . | b64
+"#,
+        rel = sq(&src_loc.home_rel),
+        name = sq(skill),
+    );
+    let archive_b64 = src_host.run(&pack, TIMEOUT).await.context("packing source skill")?;
+    let archive = base64::engine::general_purpose::STANDARD
+        .decode(String::from_utf8_lossy(&archive_b64).trim())
+        .context("decoding archive")?;
+
+    let dst_host = Host::for_machine(cfg.machine(dst_machine)?);
+    let unpack = format!(
+        r#"{PRELUDE}{BACKUP_FN}
+set -e
+p="$H"/{rel}
+d="$p"/{name}
+[ -L "$d" ] && d=$(readlink -f "$d")
+exp={exp}
+cur=""; [ -d "$d" ] && cur=$(tree "$d")
+if [ "$cur" != "$exp" ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
+mkdir -p "$(dirname "$d")"
+tmp="$d.hm-tmp.$$"
+mkdir -p "$tmp"
+base64 -d <<'HM_EOF' | tar xzf - -C "$tmp"
+{data}HM_EOF
+if [ -d "$d" ]; then backup "$d"; rm -rf "$d"; fi
+mv "$tmp" "$d"
+printf 'OK\t%s\n' "$(tree "$d")"
+"#,
+        rel = sq(&dst_loc.home_rel),
+        name = sq(skill),
+        exp = sq(expected_tree.unwrap_or("")),
+        data = heredoc_b64(&archive),
+    );
+    run_write(&dst_host, &unpack).await
+}
+
+/// Remove a skill folder (backed up first). A symlinked folder loses only the link.
+pub async fn remove_skill(
+    cfg: &Config,
+    machine: &str,
+    location_id: &str,
+    skill: &str,
+    expected_tree: &str,
+) -> Result<WriteOutcome> {
+    check_skill_name(skill)?;
+    let loc = location(cfg, machine, location_id, LocationKind::SkillsDir)?;
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let script = format!(
+        r#"{PRELUDE}{BACKUP_FN}
+set -e
+d="$H"/{rel}/{name}
+[ -e "$d" ] || {{ echo "CONFLICT " >&2; exit {CONFLICT_EXIT}; }}
+cur=$(tree "$d")
+if [ "$cur" != {exp} ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
+if [ -L "$d" ]; then backup "$(readlink -f "$d")"; rm -f "$d"; else backup "$d"; rm -rf "$d"; fi
+printf 'OK\t\n'
+"#,
+        rel = sq(&loc.home_rel),
+        name = sq(skill),
+        exp = sq(expected_tree),
+    );
+    run_write(&host, &script).await
+}
+
+/// Read one skill's SKILL.md and its hash.
+pub async fn read_skill_md(cfg: &Config, machine: &str, location_id: &str, skill: &str) -> Result<(String, String)> {
+    check_skill_name(skill)?;
+    let loc = location(cfg, machine, location_id, LocationKind::SkillsDir)?;
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let script = format!(
+        "{PRELUDE}\nset -e\nf=\"$H\"/{}/{}/SKILL.md\nsha < \"$f\"\ncat \"$f\"\n",
+        sq(&loc.home_rel),
+        sq(skill)
+    );
+    let out = String::from_utf8_lossy(&host.run(&script, TIMEOUT).await?).into_owned();
+    let (sha, content) = out.split_once('\n').context("empty read")?;
+    Ok((content.to_string(), sha.to_string()))
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillFile {
+    pub path: String,
+    pub size: u64,
+    /// Text content for small UTF-8 files; `None` for binaries or large files.
+    pub content: Option<String>,
+}
+
+/// List the files of one skill folder, with contents of small text files.
+pub async fn skill_files(
+    cfg: &Config,
+    machine: &str,
+    location_id: &str,
+    skill: &str,
+) -> Result<Vec<SkillFile>> {
+    check_skill_name(skill)?;
+    let loc = location(cfg, machine, location_id, LocationKind::SkillsDir)?;
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let script = format!(
+        r#"{PRELUDE}
+d="$H"/{rel}/{name}
+cd "$d" || exit 1
+find . -type f ! -path '*/.*' | LC_ALL=C sort | while IFS= read -r f; do
+  n=$(sz "$f")
+  if [ "$n" -le 262144 ]; then printf '%s\t%s\t%s\n' "$f" "$n" "$(b64 < "$f")"; else printf '%s\t%s\t\n' "$f" "$n"; fi
+done
+"#,
+        rel = sq(&loc.home_rel),
+        name = sq(skill),
+    );
+    let out = host.run(&script, TIMEOUT).await?;
+    let text = String::from_utf8_lossy(&out);
+    Ok(text
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(3, '\t');
+            let path = it.next()?.trim_start_matches("./").to_string();
+            let size = it.next()?.parse().ok()?;
+            let b64 = it.next().unwrap_or("");
+            let content = (!b64.is_empty())
+                .then(|| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                .flatten()
+                .and_then(|b| String::from_utf8(b).ok());
+            Some(SkillFile { path, size, content })
+        })
+        .collect())
+}

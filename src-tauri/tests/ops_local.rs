@@ -1,0 +1,143 @@
+//! End-to-end tests of scan + write operations against a throwaway $HOME on this machine.
+
+use harness_manager_lib::config::{Config, FleetConfig, MachineConfig};
+use harness_manager_lib::{fleet, ops, scan};
+use ops::WriteOutcome;
+use std::fs;
+
+fn setup() -> (Config, std::path::PathBuf) {
+    let home = std::env::temp_dir().join(format!("hm-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let skill = home.join(".claude/skills/demo");
+    fs::create_dir_all(skill.join("refs")).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: demo\ndescription: d\n---\nbody\n").unwrap();
+    fs::write(skill.join("refs/a.md"), "ref\n").unwrap();
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::write(home.join(".codex/AGENTS.md"), "# rules\n").unwrap();
+    // Child shells inherit HOME from this process.
+    unsafe { std::env::set_var("HOME", &home) };
+    let cfg = Config {
+        machines: vec![MachineConfig { id: "local".into(), label: None, ssh: None }],
+        fleet: Some(FleetConfig { path: "~/fleet".into(), skills: None, machine: None }),
+    };
+    (cfg, home)
+}
+
+#[tokio::test]
+async fn scan_edit_conflict_and_sync() {
+    let (cfg, home) = setup();
+
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let demo = inv.skills.iter().find(|s| s.name == "demo").unwrap();
+    assert_eq!(demo.file_count, 2);
+    assert!(demo.lints.is_empty(), "{:?}", demo.lints);
+    let agents = inv.instructions.iter().find(|i| i.location == "codex-agents-md").unwrap();
+    assert_eq!(agents.content, "# rules\n");
+
+    // Edit with the right hash succeeds and backs up.
+    let new = "---\nname: demo\ndescription: d2\n---\nbody2\n";
+    match ops::write_skill_md(&cfg, "local", "claude-skills", "demo", new, Some(&demo.md_sha)).await.unwrap() {
+        WriteOutcome::Ok { backup, .. } => assert!(fs::read_to_string(backup.unwrap()).unwrap().contains("body\n")),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(fs::read_to_string(home.join(".claude/skills/demo/SKILL.md")).unwrap(), new);
+
+    // Stale hash -> conflict, file untouched.
+    let r = ops::write_skill_md(&cfg, "local", "claude-skills", "demo", "x", Some(&demo.md_sha)).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Conflict { .. }));
+    assert_eq!(fs::read_to_string(home.join(".claude/skills/demo/SKILL.md")).unwrap(), new);
+
+    // Instructions edit.
+    let r = ops::write_instructions(&cfg, "local", "codex-agents-md", "# new\n", Some(&agents.sha)).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Ok { .. }));
+
+    // Sync to a location where the skill is missing (creates it, including the parent dir).
+    let r = ops::sync_skill(&cfg, "local", "claude-skills", "demo", "local", "agents-skills", None).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Ok { .. }), "{r:?}");
+    assert_eq!(fs::read_to_string(home.join(".agents/skills/demo/refs/a.md")).unwrap(), "ref\n");
+
+    // Trees now match.
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let trees: Vec<_> = inv.skills.iter().filter(|s| s.name == "demo").map(|s| s.tree_sha.clone()).collect();
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees[0], trees[1]);
+
+    // Overwriting an existing target without its hash is refused.
+    let r = ops::sync_skill(&cfg, "local", "claude-skills", "demo", "local", "agents-skills", None).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Conflict { .. }));
+
+    // Path traversal in skill names is rejected.
+    assert!(ops::write_skill_md(&cfg, "local", "claude-skills", "../x", "", None).await.is_err());
+
+    let files = ops::skill_files(&cfg, "local", "agents-skills", "demo").await.unwrap();
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["SKILL.md", "refs/a.md"]);
+
+    // ---- Fleet repo -------------------------------------------------------
+    let repo = home.join("fleet");
+    let w = |rel: &str, body: &str| {
+        let p = repo.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    };
+    w("skills/demo/SKILL.md", "---\nname: demo\ndescription: repo\n---\nrepo\n");
+    w("skills/elsewhere/SKILL.md", "---\nname: elsewhere\ndescription: d\nmetadata:\n  machines: [other]\n---\n");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "init"]);
+    // A copy of a skill that is not meant for this machine.
+    fs::create_dir_all(home.join(".claude/skills/elsewhere")).unwrap();
+    fs::write(home.join(".claude/skills/elsewhere/SKILL.md"), "x\n").unwrap();
+
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    assert_eq!(inv.skills.iter().filter(|s| s.location == "fleet").count(), 2);
+    let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
+    let removes: Vec<_> = plan.actions.iter().filter(|a| matches!(a, fleet::Action::Remove { .. })).collect();
+    assert_eq!(removes.len(), 1, "{:?}", plan.actions);
+    assert!(plan.actions.iter().any(|a| matches!(a,
+        fleet::Action::Install { skill, location, expected: Some(_), .. } if skill == "demo" && location == "claude-skills")));
+    assert!(!plan.actions.iter().any(|a| matches!(a, fleet::Action::Install { skill, .. } if skill == "elsewhere")));
+
+    let results = fleet::apply(&cfg, plan.actions).await.unwrap();
+    assert!(results.iter().all(|r| r.ok), "{results:?}");
+    assert!(!home.join(".claude/skills/elsewhere").exists());
+    assert_eq!(fs::read_to_string(home.join(".claude/skills/demo/SKILL.md")).unwrap(), "---\nname: demo\ndescription: repo\n---\nrepo\n");
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
+    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+
+    // Add a machine-local skill to the fleet, restricted to this machine.
+    fs::create_dir_all(home.join(".codex/skills/local-one")).unwrap();
+    fs::write(home.join(".codex/skills/local-one/SKILL.md"), "---\nname: local-one\ndescription: d\n---\nhi\n").unwrap();
+    let r = fleet::add(&cfg, "local", "codex-skills", "local-one", Some(&["local".to_string()]), None).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Ok { .. }), "{r:?}");
+    let md = fs::read_to_string(repo.join("skills/local-one/SKILL.md")).unwrap();
+    assert!(md.contains("machines: [local]"), "{md}");
+
+    let st = fleet::status(&cfg, false).await.unwrap();
+    assert_eq!(st.error, None);
+    assert_eq!(st.changes.len(), 1, "{:?}", st.changes);
+    fs::write(repo.join("README.md"), "outside skills\n").unwrap();
+    let st = fleet::status(&cfg, false).await.unwrap();
+    assert_eq!(st.other_changes, 1);
+
+    // Commit identity for the throwaway repo.
+    git(&["config", "user.name", "t"]);
+    git(&["config", "user.email", "t@t"]);
+    let c = fleet::commit(&cfg, "Add local-one", false).await.unwrap();
+    assert!(c.ok, "{}", c.message);
+    let st = fleet::status(&cfg, false).await.unwrap();
+    assert!(st.changes.is_empty());
+    assert_eq!(st.other_changes, 1, "README must not be committed");
+
+    fs::remove_dir_all(&home).unwrap();
+}

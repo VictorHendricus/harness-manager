@@ -1,0 +1,264 @@
+pub mod config;
+pub mod fleet;
+pub mod harness;
+pub mod host;
+pub mod ops;
+pub mod registry;
+pub mod scan;
+pub mod skill;
+
+use config::{Config, MachineConfig};
+use serde::Serialize;
+
+/// Errors cross the IPC boundary as plain strings.
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+#[derive(Serialize)]
+pub struct Setup {
+    config_path: String,
+    machines: Vec<MachineView>,
+    harnesses: Vec<harness::HarnessInfo>,
+    locations: Vec<harness::Location>,
+    fleet: Option<config::FleetInfo>,
+}
+
+#[derive(Serialize)]
+pub struct MachineView {
+    id: String,
+    label: String,
+    ssh: Option<String>,
+}
+
+impl From<&MachineConfig> for MachineView {
+    fn from(m: &MachineConfig) -> Self {
+        MachineView { id: m.id.clone(), label: m.display().to_string(), ssh: m.ssh.clone() }
+    }
+}
+
+pub fn setup_info(cfg: &Config) -> Setup {
+    Setup {
+        config_path: config::config_path().display().to_string(),
+        machines: cfg.machines.iter().map(MachineView::from).collect(),
+        harnesses: harness::harness_infos(),
+        locations: harness::locations(),
+        fleet: cfg.fleet_info(),
+    }
+}
+
+#[tauri::command]
+fn get_setup() -> CmdResult<Setup> {
+    Ok(setup_info(&Config::load().map_err(err)?))
+}
+
+#[tauri::command]
+async fn scan_machine(machine: String) -> CmdResult<scan::Inventory> {
+    let cfg = Config::load().map_err(err)?;
+    let m = cfg.machine(&machine).map_err(err)?;
+    scan::scan(&cfg, m).await.map_err(err)
+}
+
+#[tauri::command]
+async fn write_instructions(
+    machine: String,
+    location: String,
+    content: String,
+    expected: Option<String>,
+) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    ops::write_instructions(&cfg, &machine, &location, &content, expected.as_deref())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn write_skill_md(
+    machine: String,
+    location: String,
+    skill: String,
+    content: String,
+    expected: Option<String>,
+) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    ops::write_skill_md(&cfg, &machine, &location, &skill, &content, expected.as_deref())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn sync_skill(
+    src_machine: String,
+    src_location: String,
+    skill: String,
+    dst_machine: String,
+    dst_location: String,
+    expected_tree: Option<String>,
+) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    ops::sync_skill(
+        &cfg,
+        &src_machine,
+        &src_location,
+        &skill,
+        &dst_machine,
+        &dst_location,
+        expected_tree.as_deref(),
+    )
+    .await
+    .map_err(err)
+}
+
+/// Scan every machine; failures become warnings.
+pub async fn scan_all(cfg: &Config) -> (Vec<scan::Inventory>, Vec<String>) {
+    let results = futures::future::join_all(cfg.machines.iter().map(|m| scan::scan(cfg, m))).await;
+    let mut invs = Vec::new();
+    let mut errs = Vec::new();
+    for (m, r) in cfg.machines.iter().zip(results) {
+        match r {
+            Ok(i) => invs.push(i),
+            Err(e) => errs.push(format!("{}: {e:#}", m.display())),
+        }
+    }
+    (invs, errs)
+}
+
+#[tauri::command]
+async fn fleet_status(fetch: bool) -> CmdResult<fleet::FleetStatus> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::status(&cfg, fetch).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_commit(message: String, push: bool) -> CmdResult<fleet::GitResult> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::commit(&cfg, &message, push).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_diff() -> CmdResult<fleet::GitResult> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::diff(&cfg).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_push() -> CmdResult<fleet::GitResult> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::push(&cfg).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_pull() -> CmdResult<fleet::GitResult> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::pull(&cfg).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_add(
+    src_machine: String,
+    src_location: String,
+    skill: String,
+    targets: Option<Vec<String>>,
+    expected_tree: Option<String>,
+) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::add(&cfg, &src_machine, &src_location, &skill, targets.as_deref(), expected_tree.as_deref())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_set_targets(skill: String, targets: Vec<String>) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::set_targets(&cfg, &skill, &targets).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_plan(only: Option<String>) -> CmdResult<fleet::Plan> {
+    let cfg = Config::load().map_err(err)?;
+    let (invs, errs) = scan_all(&cfg).await;
+    let mut plan = fleet::plan(&cfg, &invs, only.as_deref()).map_err(err)?;
+    plan.warnings.extend(errs);
+    Ok(plan)
+}
+
+#[tauri::command]
+async fn fleet_apply(actions: Vec<fleet::Action>) -> CmdResult<Vec<fleet::ActionResult>> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::apply(&cfg, actions).await.map_err(err)
+}
+
+#[tauri::command]
+async fn remove_skill(
+    machine: String,
+    location: String,
+    skill: String,
+    expected_tree: String,
+) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    ops::remove_skill(&cfg, &machine, &location, &skill, &expected_tree).await.map_err(err)
+}
+
+#[tauri::command]
+async fn skill_files(
+    machine: String,
+    location: String,
+    skill: String,
+) -> CmdResult<Vec<ops::SkillFile>> {
+    let cfg = Config::load().map_err(err)?;
+    ops::skill_files(&cfg, &machine, &location, &skill).await.map_err(err)
+}
+
+#[tauri::command]
+async fn registry_search(query: String) -> CmdResult<Vec<registry::Hit>> {
+    let cfg = Config::load().map_err(err)?;
+    registry::search(&cfg, &query).await.map_err(err)
+}
+
+#[tauri::command]
+async fn registry_fetch(source: String) -> CmdResult<registry::Fetched> {
+    let cfg = Config::load().map_err(err)?;
+    registry::fetch(&cfg, &source).await.map_err(err)
+}
+
+#[tauri::command]
+async fn registry_import(
+    id: String,
+    source: String,
+    items: Vec<registry::ImportItem>,
+    targets: Vec<String>,
+) -> CmdResult<Vec<registry::ImportResult>> {
+    let cfg = Config::load().map_err(err)?;
+    registry::import(&cfg, &id, &source, &items, &targets).await.map_err(err)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            get_setup,
+            scan_machine,
+            write_instructions,
+            write_skill_md,
+            sync_skill,
+            skill_files,
+            remove_skill,
+            fleet_status,
+            fleet_commit,
+            fleet_push,
+            fleet_diff,
+            fleet_pull,
+            fleet_add,
+            fleet_set_targets,
+            fleet_plan,
+            fleet_apply,
+            registry_search,
+            registry_fetch,
+            registry_import
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -1,0 +1,227 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type LocationKind = "instructions" | "skills_dir";
+
+export interface Location {
+  id: string;
+  home_rel: string;
+  kind: LocationKind;
+  label: string;
+  consumers: { harness: string; role: "native" | "compat" }[];
+}
+
+export interface HarnessInfo {
+  id: string;
+  name: string;
+  binaries: string[];
+  skills_install: string | null;
+}
+
+export interface Machine {
+  id: string;
+  label: string;
+  ssh: string | null;
+}
+
+export interface Setup {
+  config_path: string;
+  machines: Machine[];
+  harnesses: HarnessInfo[];
+  locations: Location[];
+  fleet: FleetInfo | null;
+}
+
+export interface FleetInfo {
+  machine: string;
+  repo_rel: string;
+  skills_sub: string;
+  skills_rel: string;
+}
+
+export interface FleetStatus {
+  machine: string;
+  path: string;
+  skills_path: string;
+  branch: string;
+  head: string;
+  head_subject: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  changes: { code: string; path: string }[];
+  other_changes: number;
+  fetch_error: string | null;
+  error: string | null;
+}
+
+export interface GitResult {
+  ok: boolean;
+  message: string;
+}
+
+export type FleetAction =
+  | { kind: "install"; skill: string; machine: string; location: string; expected: string | null }
+  | { kind: "remove"; skill: string; machine: string; location: string; expected: string };
+
+export interface FleetPlan {
+  actions: FleetAction[];
+  warnings: string[];
+}
+
+export interface ActionResult {
+  action: FleetAction;
+  ok: boolean;
+  message: string;
+}
+
+export interface Frontmatter {
+  name: string | null;
+  description: string | null;
+  machines: string[] | null;
+  /** Registry source this skill was installed from (`owner/repo[@skill]`). */
+  source: string | null;
+  /** Tree of the upstream copy at install time, to detect upstream updates. */
+  source_tree: string | null;
+  raw: string;
+  error: string | null;
+}
+
+export interface InstructionFile {
+  location: string;
+  path: string;
+  sha: string;
+  mtime: number;
+  size: number;
+  content: string;
+  lints: string[];
+}
+
+export interface SkillCopy {
+  location: string;
+  name: string;
+  dir: string;
+  real_dir: string | null;
+  md_sha: string;
+  tree_sha: string;
+  mtime: number;
+  file_count: number;
+  content: string;
+  frontmatter: Frontmatter | null;
+  managed_by: string | null;
+  lints: string[];
+}
+
+export interface Inventory {
+  machine: string;
+  hostname: string;
+  home: string;
+  scanned_ms: number;
+  binaries: Record<string, string | null>;
+  locations: Record<string, boolean>;
+  instructions: InstructionFile[];
+  skills: SkillCopy[];
+}
+
+export type WriteOutcome =
+  | { status: "ok"; sha: string; backup: string | null }
+  | { status: "conflict"; current: string };
+
+export interface SkillFile {
+  path: string;
+  size: number;
+  content: string | null;
+}
+
+export const api = {
+  setup: () => invoke<Setup>("get_setup"),
+  scan: (machine: string) => invoke<Inventory>("scan_machine", { machine }),
+  writeInstructions: (machine: string, location: string, content: string, expected: string | null) =>
+    invoke<WriteOutcome>("write_instructions", { machine, location, content, expected }),
+  writeSkillMd: (
+    machine: string,
+    location: string,
+    skill: string,
+    content: string,
+    expected: string | null,
+  ) => invoke<WriteOutcome>("write_skill_md", { machine, location, skill, content, expected }),
+  syncSkill: (args: {
+    srcMachine: string;
+    srcLocation: string;
+    skill: string;
+    dstMachine: string;
+    dstLocation: string;
+    expectedTree: string | null;
+  }) => invoke<WriteOutcome>("sync_skill", args),
+  skillFiles: (machine: string, location: string, skill: string) =>
+    invoke<SkillFile[]>("skill_files", { machine, location, skill }),
+  fleetStatus: (fetch: boolean) => invoke<FleetStatus>("fleet_status", { fetch }),
+  fleetCommit: (message: string, push: boolean) => invoke<GitResult>("fleet_commit", { message, push }),
+  fleetDiff: () => invoke<GitResult>("fleet_diff"),
+  removeSkill: (machine: string, location: string, skill: string, expectedTree: string) =>
+    invoke<WriteOutcome>("remove_skill", { machine, location, skill, expectedTree }),
+  fleetPush: () => invoke<GitResult>("fleet_push"),
+  fleetPull: () => invoke<GitResult>("fleet_pull"),
+  /** `targets`: null = keep the copied frontmatter, [] = every machine. */
+  fleetAdd: (args: {
+    srcMachine: string;
+    srcLocation: string;
+    skill: string;
+    targets: string[] | null;
+    expectedTree: string | null;
+  }) => invoke<WriteOutcome>("fleet_add", args),
+  fleetSetTargets: (skill: string, targets: string[]) => invoke<WriteOutcome>("fleet_set_targets", { skill, targets }),
+  fleetPlan: (only: string | null) => invoke<FleetPlan>("fleet_plan", { only }),
+  fleetApply: (actions: FleetAction[]) => invoke<ActionResult[]>("fleet_apply", { actions }),
+  registrySearch: (query: string) => invoke<RegistryHit[]>("registry_search", { query }),
+  registryFetch: (source: string) => invoke<RegistryFetched>("registry_fetch", { source }),
+  registryImport: (args: { id: string; source: string; items: { name: string; expected_tree: string | null }[]; targets: string[] }) =>
+    invoke<RegistryImportResult[]>("registry_import", args),
+};
+
+export interface RegistryHit {
+  source: string;
+  skill: string;
+  installs: string;
+  url: string | null;
+}
+
+export interface RegistryCandidate {
+  name: string;
+  description: string | null;
+  tree: string;
+  files: number;
+  content: string;
+  lints: string[];
+}
+
+export interface RegistryFetched {
+  id: string;
+  source: string;
+  skills: RegistryCandidate[];
+}
+
+export interface RegistryImportResult {
+  name: string;
+  ok: boolean;
+  message: string;
+}
+
+/** A skill copy addressed by machine. */
+export interface CopyRef {
+  machine: string;
+  copy: SkillCopy;
+}
+
+export function shortSha(s: string) {
+  return s.slice(0, 8);
+}
+
+export function relTime(unixSecs: number) {
+  if (!unixSecs) return "";
+  const d = Date.now() / 1000 - unixSecs;
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+  if (d < 86400 * 30) return `${Math.floor(d / 86400)}d ago`;
+  return new Date(unixSecs * 1000).toISOString().slice(0, 10);
+}
