@@ -1,4 +1,5 @@
 pub mod config;
+pub mod discover;
 pub mod fleet;
 pub mod harness;
 pub mod host;
@@ -55,6 +56,46 @@ fn get_setup() -> CmdResult<Setup> {
     Ok(setup_info(&Config::load().map_err(err)?))
 }
 
+/// A host from `~/.ssh/config`, and whether it is already one of our machines.
+#[derive(Serialize)]
+pub struct SshHostView {
+    #[serde(flatten)]
+    host: discover::SshHost,
+    /// Id of the configured machine that uses this host.
+    added_as: Option<String>,
+}
+
+#[tauri::command]
+fn list_ssh_hosts() -> CmdResult<Vec<SshHostView>> {
+    let cfg = Config::load().map_err(err)?;
+    Ok(discover::ssh_hosts()
+        .into_iter()
+        .map(|host| {
+            let added_as = cfg
+                .machines
+                .iter()
+                .find(|m| {
+                    m.ssh.as_deref().is_some_and(|d| d == host.alias || host.aliases.iter().any(|a| a == d))
+                })
+                .map(|m| m.id.clone());
+            SshHostView { host, added_as }
+        })
+        .collect())
+}
+
+/// Connect to a host and report which harnesses it has. Reads nothing else and writes nothing.
+#[tauri::command]
+async fn probe_host(dest: String) -> CmdResult<scan::Probe> {
+    config::check_ssh_dest(&dest).map_err(err)?;
+    let m = MachineConfig { id: "probe".into(), label: None, ssh: Some(dest) };
+    scan::probe(&m).await.map_err(err)
+}
+
+#[tauri::command]
+fn add_machine(dest: String) -> CmdResult<MachineView> {
+    Config::add_machine(&dest).map(|m| MachineView::from(&m)).map_err(err)
+}
+
 #[tauri::command]
 async fn scan_machine(machine: String) -> CmdResult<scan::Inventory> {
     let cfg = Config::load().map_err(err)?;
@@ -87,6 +128,17 @@ async fn write_skill_md(
     ops::write_skill_md(&cfg, &machine, &location, &skill, &content, expected.as_deref())
         .await
         .map_err(err)
+}
+
+#[tauri::command]
+async fn create_skill(
+    name: String,
+    description: String,
+    body: String,
+    targets: Vec<ops::NewTarget>,
+) -> CmdResult<Vec<ops::CreateResult>> {
+    let cfg = Config::load().map_err(err)?;
+    ops::create_skill(&cfg, &name, &description, &body, &targets).await.map_err(err)
 }
 
 #[tauri::command]
@@ -264,7 +316,11 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_setup,
+            list_ssh_hosts,
+            probe_host,
+            add_machine,
             scan_machine,
+            create_skill,
             write_instructions,
             write_skill_md,
             sync_skill,

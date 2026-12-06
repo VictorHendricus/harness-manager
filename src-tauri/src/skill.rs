@@ -217,6 +217,37 @@ pub fn lint_skill(dir_name: &str, content: &str, fm: Option<&Frontmatter>) -> Ve
     out
 }
 
+/// A skill name valid on every harness: lowercase letters, digits and single dashes.
+pub fn check_new_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("`{name}` is not a valid skill name: use lowercase letters, digits and single dashes (max 64)"))
+    }
+}
+
+/// SKILL.md for a new skill. The description is one line, so newlines collapse to spaces.
+pub fn render_new(name: &str, description: &str, body: &str) -> Result<String, String> {
+    check_new_name(name)?;
+    let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if description.is_empty() {
+        return Err("a description is required: it tells the agent when to use the skill".into());
+    }
+    if description.chars().count() > MAX_DESCRIPTION {
+        return Err(format!("the description is longer than {MAX_DESCRIPTION} characters"));
+    }
+    let yaml = serde_yaml::to_string(&description).map_err(|e| e.to_string())?;
+    let body = body.trim();
+    let body = if body.is_empty() { format!("# {name}") } else { body.to_string() };
+    Ok(format!("---\nname: {name}\ndescription: {}\n---\n\n{body}\n", yaml.trim_end()))
+}
+
 pub fn lint_instructions(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let tokens = content.len() / 4;
@@ -289,5 +320,28 @@ mod tests {
     fn missing_frontmatter() {
         assert!(parse_frontmatter("# no fm").is_none());
         assert_eq!(lint_skill("x", "# no fm", None), vec!["No YAML frontmatter".to_string()]);
+    }
+
+    #[test]
+    fn new_skill_is_lint_clean_and_roundtrips() {
+        let md = render_new("release-notes", "Draft notes: from PRs, since the\nlast tag.", "# Notes\n\n1. Do it.\n\n").unwrap();
+        let fm = parse_frontmatter(&md).unwrap();
+        assert_eq!(fm.error, None);
+        assert_eq!(fm.name.as_deref(), Some("release-notes"));
+        assert_eq!(fm.description.as_deref(), Some("Draft notes: from PRs, since the last tag."));
+        assert!(lint_skill("release-notes", &md, Some(&fm)).is_empty());
+        assert!(md.ends_with("1. Do it.\n"));
+        let empty = render_new("a", "d", "  ").unwrap();
+        assert!(empty.ends_with("\n# a\n"), "{empty}");
+    }
+
+    #[test]
+    fn new_skill_rejects_bad_input() {
+        for bad in ["", "Has Caps", "a/b", "-a", "a-", "a--b", "..", &"x".repeat(65)] {
+            assert!(check_new_name(bad).is_err(), "{bad}");
+        }
+        assert!(check_new_name("a-b-2").is_ok());
+        assert!(render_new("ok", "   ", "x").is_err());
+        assert!(render_new("ok", &"d".repeat(1025), "x").is_err());
     }
 }
