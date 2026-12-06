@@ -16,7 +16,7 @@ impl HarnessAdapter for Antigravity {
         "Antigravity"
     }
     fn binaries(&self) -> &'static [&'static str] {
-        &["agy", "antigravity"]
+        &["agy", "antigravity", "/Applications/Antigravity.app", "~/Applications/Antigravity.app"]
     }
     fn skills_install(&self) -> Option<&'static str> {
         Some("antigravity-skills")

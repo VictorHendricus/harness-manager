@@ -47,11 +47,9 @@ export interface SkillRow {
   targets: string[] | null;
 }
 
-function harnessInstalled(inv: Inventory, h: HarnessInfo, setup: Setup) {
-  if (h.binaries.some((b) => inv.binaries[b])) return true;
-  return setup.locations.some(
-    (l) => inv.locations[l.id] && l.consumers.some((c) => c.harness === h.id && c.role === "native"),
-  );
+/** Installed = a binary (or macOS app bundle) was found. Mirrors `scan::installed`. */
+function harnessInstalled(inv: Inventory, h: HarnessInfo) {
+  return h.binaries.some((b) => inv.binaries[b]);
 }
 
 export function columns(setup: Setup, scans: Record<string, ScanState>): Column[] {
@@ -60,7 +58,7 @@ export function columns(setup: Setup, scans: Record<string, ScanState>): Column[
     const inv = inventoryOf(scans[m.id]);
     if (!inv) continue;
     for (const h of setup.harnesses) {
-      if (!harnessInstalled(inv, h, setup)) continue;
+      if (!harnessInstalled(inv, h)) continue;
       const locs = setup.locations
         .filter((l) => l.kind === "skills_dir" && inv.locations[l.id])
         .map((l) => ({ l, c: l.consumers.find((c) => c.harness === h.id) }))

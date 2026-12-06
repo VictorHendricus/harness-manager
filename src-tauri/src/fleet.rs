@@ -244,18 +244,9 @@ pub fn targets_machine(targets: Option<&Vec<String>>, machine: &str, label: &str
     }
 }
 
-/// Harnesses considered installed on a machine: binary found or a native location exists.
-fn installed_harnesses<'a>(inv: &Inventory, infos: &'a [harness::HarnessInfo], locs: &[harness::Location]) -> Vec<&'a harness::HarnessInfo> {
-    infos
-        .iter()
-        .filter(|h| {
-            h.binaries.iter().any(|b| inv.binaries.get(*b).is_some_and(|p| p.is_some()))
-                || locs.iter().any(|l| {
-                    l.consumers.iter().any(|c| c.harness == h.id && c.role == harness::Role::Native)
-                        && inv.locations.get(&l.id).copied().unwrap_or(false)
-                })
-        })
-        .collect()
+/// Harnesses installed on a machine (binary or app bundle found).
+fn installed_harnesses<'a>(inv: &Inventory, infos: &'a [harness::HarnessInfo], _locs: &[harness::Location]) -> Vec<&'a harness::HarnessInfo> {
+    infos.iter().filter(|h| crate::scan::installed(inv, h)).collect()
 }
 
 /// Work out what deploying would change. `only` limits the plan to one skill.

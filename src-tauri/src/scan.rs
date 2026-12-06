@@ -67,16 +67,21 @@ pub fn build_script(locations: &[Location]) -> String {
     let mut s = String::from(PRELUDE);
     s.push_str(
         r#"
-export PATH="$PATH:$H/.local/bin:$H/.bun/bin:$H/.opencode/bin:$H/.npm-global/bin:$H/.local/share/mise/shims:/usr/local/bin:/opt/homebrew/bin"
+export PATH="$PATH:$H/.local/bin:$H/.claude/local:$H/.volta/bin:$H/.bun/bin:$H/.opencode/bin:$H/.npm-global/bin:$H/.local/share/mise/shims:/usr/local/bin:/opt/homebrew/bin"
 printf 'P\t%s\t%s\n' "$(hostname 2>/dev/null || uname -n)" "$H"
 "#,
     );
     for h in harness::all() {
         for b in h.binaries() {
-            s.push_str(&format!(
-                "printf 'B\\t%s\\t%s\\n' {b} \"$(command -v {b} 2>/dev/null || true)\"\n",
-                b = sq(b)
-            ));
+            // Absolute or ~/ entries are app bundles (macOS) checked for existence.
+            let probe = if let Some(rest) = b.strip_prefix("~/") {
+                format!("p=\"$H\"/{}; [ -e \"$p\" ] && printf %s \"$p\"", sq(rest))
+            } else if b.starts_with('/') {
+                format!("[ -e {p} ] && printf %s {p}", p = sq(b))
+            } else {
+                format!("command -v {} 2>/dev/null", sq(b))
+            };
+            s.push_str(&format!("printf 'B\\t%s\\t%s\\n' {} \"$({probe} || true)\"\n", sq(b)));
         }
     }
     for loc in locations {
@@ -196,7 +201,36 @@ pub fn parse(machine: &str, out: &str, elapsed: Duration) -> Inventory {
 pub async fn scan(cfg: &Config, machine: &MachineConfig) -> Result<Inventory> {
     let host = Host::for_machine(machine);
     let start = Instant::now();
-    let script = build_script(&harness::locations_for(cfg, &machine.id));
+    let locs = harness::locations_for(cfg, &machine.id);
+    let script = build_script(&locs);
     let out = host.run(&script, Duration::from_secs(60)).await?;
-    Ok(parse(&machine.id, &String::from_utf8_lossy(&out), start.elapsed()))
+    let mut inv = parse(&machine.id, &String::from_utf8_lossy(&out), start.elapsed());
+    hide_uninstalled(&mut inv, &locs);
+    Ok(inv)
+}
+
+/// A harness counts as installed when one of its binaries (or app bundles) is found.
+pub fn installed(inv: &Inventory, h: &harness::HarnessInfo) -> bool {
+    h.binaries.iter().any(|b| inv.binaries.get(*b).is_some_and(|p| p.is_some()))
+}
+
+/// Drop files in locations that no installed harness reads (leftovers from an
+/// uninstalled tool), so they neither show up nor get touched by deploys.
+fn hide_uninstalled(inv: &mut Inventory, locs: &[harness::Location]) {
+    let infos = harness::harness_infos();
+    let read: std::collections::HashSet<&str> = locs
+        .iter()
+        .filter(|l| {
+            l.id == harness::FLEET
+                || l.consumers.iter().any(|c| infos.iter().any(|h| h.id == c.harness && installed(inv, h)))
+        })
+        .map(|l| l.id.as_str())
+        .collect();
+    inv.skills.retain(|s| read.contains(s.location.as_str()));
+    inv.instructions.retain(|f| read.contains(f.location.as_str()));
+    for (id, exists) in inv.locations.iter_mut() {
+        if !read.contains(id.as_str()) {
+            *exists = false;
+        }
+    }
 }
