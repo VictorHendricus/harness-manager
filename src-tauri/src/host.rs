@@ -9,9 +9,10 @@ use crate::config::MachineConfig;
 use anyhow::{Context, Result, anyhow, bail};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStdin, Command};
 
 /// Exit code scripts use to signal an optimistic-concurrency conflict.
 pub const CONFLICT_EXIT: i32 = 3;
@@ -42,7 +43,13 @@ impl Host {
         }
     }
 
-    pub async fn run(&self, script: &str, timeout: Duration) -> Result<Vec<u8>> {
+    /// Run `script` and return its stdout.
+    ///
+    /// `idle` is an inactivity limit, not a deadline: the run fails only when no bytes
+    /// have moved in either direction (script sent, output received) for that long.
+    /// Large writes over a slow link (a skill with megabytes of assets) take as long as
+    /// they need, while a dead connection or a stuck remote still fails promptly.
+    pub async fn run(&self, script: &str, idle: Duration) -> Result<Vec<u8>> {
         let mut cmd = match self {
             Host::Local => {
                 let mut c = Command::new("sh");
@@ -64,24 +71,90 @@ impl Host {
         cmd.kill_on_drop(true);
 
         let mut child = cmd.spawn().context("spawning shell")?;
-        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
-        let script = script.to_owned();
-        let writer = tokio::spawn(async move {
-            let _ = stdin.write_all(script.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        });
-        let out = tokio::time::timeout(timeout, child.wait_with_output())
-            .await
-            .map_err(|_| anyhow!("timed out after {}s", timeout.as_secs()))??;
-        let _ = writer.await;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            if matches!(self, Host::Ssh { .. }) && out.status.code() == Some(255) {
+        let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+        let stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;
+
+        let activity = Activity::new();
+        let work = async {
+            let (_, out, err, status) = tokio::join!(
+                feed(stdin, script.as_bytes(), &activity),
+                drain(stdout, &activity),
+                drain(stderr, &activity),
+                child.wait(),
+            );
+            Ok::<_, std::io::Error>((out?, err?, status?))
+        };
+        // On a stall, `work` is dropped and then `child`, which kills the process.
+        let (stdout, stderr, status) = tokio::select! {
+            r = work => r?,
+            () = activity.stalled(idle) => {
+                bail!("no progress for {}s (connection stalled?)", idle.as_secs())
+            }
+        };
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr).into_owned();
+            if matches!(self, Host::Ssh { .. }) && status.code() == Some(255) {
                 bail!("ssh connection failed: {}", stderr.trim());
             }
-            return Err(ScriptError { code: out.status.code(), stderr }.into());
+            return Err(ScriptError { code: status.code(), stderr }.into());
         }
-        Ok(out.stdout)
+        Ok(stdout)
+    }
+}
+
+/// When bytes last moved through any of a child's pipes.
+struct Activity {
+    start: Instant,
+    last_ms: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Activity { start: Instant::now(), last_ms: AtomicU64::new(0) }
+    }
+
+    fn touch(&self) {
+        let ms = self.start.elapsed().as_millis() as u64;
+        self.last_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// Resolves once nothing has moved for `idle`.
+    async fn stalled(&self, idle: Duration) {
+        loop {
+            let last = self.start + Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
+            let deadline = last + idle;
+            if Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep_until(deadline.into()).await;
+        }
+    }
+}
+
+/// Write the script in chunks, recording progress, then close stdin so `sh -s` sees EOF.
+async fn feed(mut stdin: ChildStdin, script: &[u8], activity: &Activity) {
+    for chunk in script.chunks(64 * 1024) {
+        // A write error means the shell exited early (e.g. a conflict); its exit
+        // status and stderr tell the story, so the error itself is not interesting.
+        if stdin.write_all(chunk).await.is_err() {
+            return;
+        }
+        activity.touch();
+    }
+    let _ = stdin.shutdown().await;
+}
+
+async fn drain(mut r: impl AsyncRead + Unpin, activity: &Activity) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = r.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(out);
+        }
+        activity.touch();
+        out.extend_from_slice(&buf[..n]);
     }
 }
 
@@ -140,3 +213,42 @@ sz() { wc -c < "$1" | tr -d ' '; }
 # Content hash of a directory tree (ignores dotfiles), stable across machines.
 tree() { (cd "$1" && find . -type f ! -path '*/.*' -exec $SHA {} + | LC_ALL=C sort -k2 | sha); }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+    }
+
+    #[test]
+    fn slow_but_steady_output_outlives_the_idle_limit() {
+        let script = "for i in 1 2 3 4 5 6; do echo $i; sleep 0.2; done\n";
+        let out = rt().block_on(Host::Local.run(script, Duration::from_millis(700))).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "1\n2\n3\n4\n5\n6\n");
+    }
+
+    #[test]
+    fn a_silent_script_times_out() {
+        let err = rt().block_on(Host::Local.run("sleep 5\n", Duration::from_millis(300))).unwrap_err();
+        assert!(err.to_string().contains("no progress"), "{err}");
+    }
+
+    #[test]
+    fn a_large_script_is_fed_completely() {
+        // Well past the pipe buffer, so the writer must keep feeding while the shell reads.
+        let payload = "x".repeat(4 * 1024 * 1024);
+        let script = format!("wc -c <<'EOF'\n{payload}\nEOF\n");
+        let out = rt().block_on(Host::Local.run(&script, Duration::from_secs(10))).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().trim(), (payload.len() + 1).to_string());
+    }
+
+    #[test]
+    fn a_failing_script_reports_its_stderr() {
+        let err = rt().block_on(Host::Local.run("echo boom >&2; exit 7\n", Duration::from_secs(5))).unwrap_err();
+        let se = err.downcast_ref::<ScriptError>().unwrap();
+        assert_eq!(se.code, Some(7));
+        assert_eq!(se.stderr.trim(), "boom");
+    }
+}

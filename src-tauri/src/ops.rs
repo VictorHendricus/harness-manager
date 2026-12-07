@@ -14,6 +14,8 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// Inactivity limit for each script (see `Host::run`): a transfer may take longer than
+/// this as long as bytes keep moving.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Serialize)]
@@ -101,6 +103,7 @@ if [ "$cur" != "$exp" ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
 [ -f "$f" ] && backup "$f"
 mkdir -p "$(dirname "$f")"
 tmp="$f.hm-tmp.$$"
+trap 'rm -f "$tmp"' EXIT; trap 'exit 1' HUP INT TERM
 base64 -d > "$tmp" <<'HM_EOF'
 {data}HM_EOF
 if [ -f "$f" ]; then chmod "$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")" "$tmp" 2>/dev/null || true; fi
@@ -227,6 +230,7 @@ cur=""; [ -d "$d" ] && cur=$(tree "$d")
 if [ "$cur" != "$exp" ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
 mkdir -p "$(dirname "$d")"
 tmp="$d.hm-tmp.$$"
+trap 'rm -rf "$tmp"' EXIT; trap 'exit 1' HUP INT TERM
 mkdir -p "$tmp"
 base64 -d <<'HM_EOF' | tar xzf - -C "$tmp"
 {data}HM_EOF
