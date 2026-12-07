@@ -148,7 +148,7 @@ pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String
     // Indent of `metadata:`'s direct children; deeper keys with the same name are left alone.
     let mut child = None;
     for l in yaml.lines() {
-        if !l.trim().is_empty() {
+        if !l.trim().is_empty() && !l.trim_start().starts_with('#') {
             if indent(l) == 0 {
                 child = None;
             } else if out_in_metadata(&out) && indent(l) == *child.get_or_insert(indent(l)) && l.trim_start().starts_with(&prefix) {
@@ -306,6 +306,8 @@ mod tests {
         assert_eq!(back, "---\nname: a\n---\nb");
         let nested = "---\nname: a\nmetadata:\n  provenance:\n    source: x\n    author: y\n---\nb";
         assert!(with_meta(nested, "source", Some("o/r")).unwrap().contains("    source: x\n"));
+        let commented = "---\nmetadata:\n    # note\n  source_tree: old\n---\nb";
+        assert!(!with_meta(commented, "source_tree", None).unwrap().contains("old"));
     }
 
     #[test]
