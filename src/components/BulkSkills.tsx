@@ -1,6 +1,6 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { type CopyRef, type Setup, api } from "../api";
-import { FLEET, type ScanState, type SkillRow, copyKey, locationLabel, machineLabel, machineSlot } from "../model";
+import { FLEET, type ScanState, type SkillRow, copyKey, harnessNames, locationLabel, machineLabel, machineSlot, skillDirs, targetsMachine } from "../model";
 import { type FleetCtx, Modal } from "./Fleet";
 import { optionsFor } from "./NewSkill";
 
@@ -9,16 +9,17 @@ export function sourceOf(row: SkillRow): CopyRef {
   return row.repo ?? row.copies.find((c) => row.variants.get(c.copy.tree_sha) === 0) ?? row.copies[0];
 }
 
-/** Run `fn` over `items` with at most `n` in flight (each one is an SSH session). */
-export async function pool<T, R>(items: T[], n: number, fn: (t: T, i: number) => Promise<R>): Promise<R[]> {
+/**
+ * Run `fn` over `items`: machines in parallel, one write at a time per machine, in order.
+ * Two folders can hold the same physical skill (symlinks), so writes on one machine never race.
+ */
+export async function perMachine<T extends { machine: string }, R>(items: T[], fn: (t: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
-  let next = 0;
+  const queues = new Map<string, number[]>();
+  items.forEach((t, i) => queues.set(t.machine, [...(queues.get(t.machine) ?? []), i]));
   await Promise.all(
-    Array.from({ length: Math.min(n, items.length) }, async () => {
-      while (next < items.length) {
-        const i = next++;
-        out[i] = await fn(items[i], i);
-      }
+    [...queues.values()].map(async (idx) => {
+      for (const i of idx) out[i] = await fn(items[i]);
     }),
   );
   return out;
@@ -160,24 +161,59 @@ async function settle(fleet: FleetCtx, done: Outcome[], commitMessage: string) {
   return null;
 }
 
-type AddState = "source" | "add" | "same" | "differs";
+/** Folders a harness reads, plus any other skills folder that exists (as Copy to… offers). */
+function foldersFor(setup: Setup, scans: Record<string, ScanState>) {
+  const groups = optionsFor(setup, scans);
+  for (const { machine, location } of skillDirs(setup, scans)) {
+    let g = groups.find((x) => x.machine === machine);
+    if (!g) groups.push((g = { machine, opts: [] }));
+    if (!g.opts.some((o) => o.location === location.id))
+      g.opts.push({ machine, location: location.id, label: location.label, by: harnessNames(setup, location) });
+  }
+  const order = setup.machines.map((m) => m.id);
+  return groups.sort((a, b) => order.indexOf(a.machine) - order.indexOf(b.machine));
+}
+
+/** Progress and results of one batch. Closing waits for the batch, then offers the commit. */
+function useBatch(onClose: () => void) {
+  const [progress, setProgress] = useState<string | null>(null);
+  const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
+  const [commit, setCommit] = useState<(() => void) | null>(null);
+  const busy = progress !== null;
+  const close = () => {
+    if (busy) return;
+    onClose();
+    commit?.();
+  };
+  const finish = (results: Outcome[], then: (() => void) | null) => {
+    setProgress(null);
+    if (results.every((r) => r.ok)) {
+      onClose();
+      then?.();
+    } else {
+      setCommit(() => then);
+      setOutcomes(results);
+    }
+  };
+  return { progress, setProgress, outcomes, finish, close, busy };
+}
+
+type AddState = "add" | "same" | "differs";
 
 /** Copy several skills into folders on any machine. */
 export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanState>; rows: SkillRow[]; fleet: FleetCtx; onClose: () => void }) {
   const { setup, scans, rows } = props;
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [overwrite, setOverwrite] = useState(false);
-  const [progress, setProgress] = useState<string | null>(null);
-  const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
+  const { progress, setProgress, outcomes, finish, close, busy } = useBatch(props.onClose);
 
   const folders = useMemo(
     () =>
-      optionsFor(setup, scans).map((g) => ({
+      foldersFor(setup, scans).map((g) => ({
         machine: g.machine,
         folders: g.opts.map((o) => {
           const states = rows.map((r) => {
             const src = sourceOf(r);
-            if (src.machine === o.machine && src.copy.location === o.location) return { row: r, src, state: "source" as AddState };
             const existing = r.copies.find((c) => c.machine === o.machine && c.copy.location === o.location);
             const state: AddState = !existing ? "add" : existing.copy.tree_sha === src.copy.tree_sha ? "same" : "differs";
             return { row: r, src, existing, state };
@@ -231,7 +267,7 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
   async function run() {
     let done = 0;
     setProgress(`0/${plan.length}`);
-    const results = await pool(plan, 4, async (p): Promise<Outcome> => {
+    const results = await perMachine(plan, async (p): Promise<Outcome> => {
       const base = { skill: p.skill, machine: p.machine, location: p.location };
       try {
         const r = await api.syncSkill({
@@ -252,24 +288,18 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
       }
     });
     const commit = await settle(props.fleet, results, `Add ${rows.map((r) => r.name).join(", ")}`);
-    setProgress(null);
-    if (results.every((r) => r.ok)) {
-      props.onClose();
-      commit?.();
-    } else setOutcomes(results);
+    finish(results, commit);
   }
-
-  const busy = progress !== null;
   return (
     <Modal
       width={680}
       title={<>Add {plural(rows.length, "skill")} to…</>}
-      onClose={props.onClose}
+      onClose={close}
       footer={
         outcomes ? (
           <>
             <div className="sp" />
-            <button className="primary" onClick={props.onClose}>
+            <button className="primary" onClick={close}>
               Close
             </button>
           </>
@@ -277,7 +307,9 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
           <>
             <span className="muted small">{plan.length ? `Will copy ${plural(plan.length, "skill folder")}` : "Tick the folders to add them to"}</span>
             <div className="sp" />
-            <button onClick={props.onClose}>Cancel</button>
+            <button disabled={busy} onClick={close}>
+              Cancel
+            </button>
             <button className="primary" disabled={busy || plan.length === 0} onClick={run}>
               {busy ? `Copying ${progress}…` : `Copy ${plural(plan.length, "folder")}`}
             </button>
@@ -313,8 +345,7 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
 export function BulkRemoveDialog(props: { setup: Setup; rows: SkillRow[]; fleet: FleetCtx; onClose: () => void }) {
   const { setup, rows } = props;
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [progress, setProgress] = useState<string | null>(null);
-  const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
+  const { progress, setProgress, outcomes, finish, close, busy } = useBatch(props.onClose);
 
   // Every folder that holds at least one of the selected skills, in setup order.
   const byFolder = useMemo(() => {
@@ -352,10 +383,16 @@ export function BulkRemoveDialog(props: { setup: Setup; rows: SkillRow[]; fleet:
 
   const chosen = [...picked].flatMap((k) => byFolder.get(k) ?? []);
   // Tracked skills removed from a machine but kept in the repo come back on the next Deploy.
+  const targeted = (c: CopyRef, r: SkillRow) => {
+    const m = setup.machines.find((x) => x.id === c.machine);
+    return !m || targetsMachine(r.targets, m);
+  };
   const repoKept = new Set(
     chosen
       .filter((c) => c.copy.location !== FLEET)
-      .map((c) => rows.find((r) => r.name === c.copy.name)!)
+      .map((c) => ({ c, r: rows.find((r) => r.name === c.copy.name)! }))
+      .filter(({ c, r }) => targeted(c, r))
+      .map(({ r }) => r)
       .filter((r) => r.repo && !picked.has(copyKey(r.repo.machine, FLEET)))
       .map((r) => r.name),
   );
@@ -363,7 +400,9 @@ export function BulkRemoveDialog(props: { setup: Setup; rows: SkillRow[]; fleet:
   async function run() {
     let done = 0;
     setProgress(`0/${chosen.length}`);
-    const results = await pool(chosen, 4, async (c): Promise<Outcome> => {
+    // Symlinked copies first: removing a link backs up its target, which must still exist.
+    const ordered = [...chosen].sort((a, b) => Number(!a.copy.real_dir) - Number(!b.copy.real_dir));
+    const results = await perMachine(ordered, async (c): Promise<Outcome> => {
       const base = { skill: c.copy.name, machine: c.machine, location: c.copy.location };
       try {
         const r = await api.removeSkill(c.machine, c.copy.location, c.copy.name, c.copy.tree_sha);
@@ -378,24 +417,18 @@ export function BulkRemoveDialog(props: { setup: Setup; rows: SkillRow[]; fleet:
     });
     const gone = [...new Set(results.filter((r) => r.ok && r.location === FLEET).map((r) => r.skill))];
     const commit = await settle(props.fleet, results, `Remove ${gone.join(", ")}`);
-    setProgress(null);
-    if (results.every((r) => r.ok)) {
-      props.onClose();
-      commit?.();
-    } else setOutcomes(results);
+    finish(results, commit);
   }
-
-  const busy = progress !== null;
   return (
     <Modal
       width={680}
       title={<>Remove {plural(rows.length, "skill")} from…</>}
-      onClose={props.onClose}
+      onClose={close}
       footer={
         outcomes ? (
           <>
             <div className="sp" />
-            <button className="primary" onClick={props.onClose}>
+            <button className="primary" onClick={close}>
               Close
             </button>
           </>
@@ -403,7 +436,9 @@ export function BulkRemoveDialog(props: { setup: Setup; rows: SkillRow[]; fleet:
           <>
             <span className="muted small">{chosen.length ? `Will delete ${plural(chosen.length, "copy", "copies")}` : "Tick the folders to remove them from"}</span>
             <div className="sp" />
-            <button onClick={props.onClose}>Cancel</button>
+            <button disabled={busy} onClick={close}>
+              Cancel
+            </button>
             <button className="danger" disabled={busy || chosen.length === 0} onClick={run}>
               {busy ? `Deleting ${progress}…` : `Delete ${plural(chosen.length, "copy", "copies")}`}
             </button>

@@ -220,6 +220,7 @@ col.h-col { width: 72px; }
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--sunken);
 }
 .folder-picker { display: flex; flex-direction: column; gap: 8px; }
+.modal-body > .pick-grid, .modal-body > .folder-picker { flex: none; }
 .folder-picker .sync-group-head { display: flex; }
 .folder-picker .folder-row { display: flex; padding: 6px 10px; border-top: 1px solid var(--border); }
 .folder-picker .folder-row.dim { opacity: 0.55; cursor: default; }
