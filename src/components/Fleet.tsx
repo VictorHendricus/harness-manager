@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type ActionResult, type CopyRef, type FleetAction, type FleetPlan, type FleetStatus, type Setup, api } from "../api";
 import { RegistryDialog } from "./Registry";
 import { FLEET, type SkillRow, harnessNames, locationLabel, machineLabel, machineSlot } from "../model";
@@ -119,9 +119,18 @@ export function Modal(props: {
   /** Width in px, capped at the window. */
   width?: number;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  // What had focus before the dialog opened, read on the first render (before a
+  // field inside it autofocuses), to hand focus back on close.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  // Only the topmost dialog (last in the page) answers Escape and holds focus.
+  const isTop = () => {
+    const all = document.querySelectorAll(".modal");
+    return all[all.length - 1] === box.current;
+  };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && isTop()) {
         e.stopPropagation();
         props.onClose();
       }
@@ -129,6 +138,23 @@ export function Modal(props: {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [props.onClose]);
+  // Keep keyboard focus inside the dialog, so nothing behind it can be used
+  // while it is open (a batch still running could otherwise be unmounted).
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    if (isTop() && !el.contains(document.activeElement)) el.focus();
+    const onFocus = (e: FocusEvent) => {
+      if (isTop() && !el.contains(e.target as Node)) el.focus();
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => {
+      document.removeEventListener("focusin", onFocus);
+      // Once closed, hand focus back, unless the next dialog has already taken it.
+      const now = document.activeElement;
+      if (!el.isConnected && opener?.isConnected && (!now || now === document.body)) opener.focus();
+    };
+  }, []);
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
       <div
@@ -136,6 +162,8 @@ export function Modal(props: {
         style={props.width ? { width: `min(${props.width}px, 100%)` } : undefined}
         role="dialog"
         aria-modal="true"
+        ref={box}
+        tabIndex={-1}
       >
         <div className="modal-head">
           <h3>{props.title}</h3>

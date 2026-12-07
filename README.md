@@ -18,6 +18,10 @@ Supported harnesses: **Claude Code**, **Codex**, **OpenCode**, **Antigravity** (
 - **New skill** (button above the matrix): write a skill (name, description, instructions) and tick the
   folders to install it in: any machine's harness folders, and the fleet repo. It never overwrites an
   existing skill.
+- **Select several skills** (checkboxes in the matrix; shift-click selects a range): a bar at the bottom offers
+  **Add to…**, which copies every selected skill into the folders you tick on any machine (copies already there are
+  kept unless you choose to overwrite those that differ), and **Remove from…**, which deletes them from the folders
+  you tick. Ticking a machine's name ticks all its folders.
 - **Delete** (trash icon in the skill detail): pick which copies to delete, on which machines. Each folder is
   backed up first; a copy that changed since the last scan is skipped.
 - **Instructions**: every global `CLAUDE.md` / `AGENTS.md` per machine, with a token estimate,
