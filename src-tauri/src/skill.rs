@@ -73,6 +73,12 @@ fn indent(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
+/// A line that holds YAML content (not blank, not a comment).
+fn is_key(line: &str) -> bool {
+    let t = line.trim_start();
+    !t.is_empty() && !t.starts_with('#')
+}
+
 /// Rewrite the frontmatter so the skill targets `machines` (empty = every machine).
 /// Existing `machine`/`machines` keys, top-level or under `metadata`, are replaced.
 pub fn with_targets(content: &str, machines: &[String]) -> Option<String> {
@@ -112,7 +118,7 @@ pub fn with_targets(content: &str, machines: &[String]) -> Option<String> {
         let entry = format!("machines: [{}]", machines.join(", "));
         match out.iter().position(|l| l.trim_end() == "metadata:") {
             Some(pos) => {
-                let ind = out.get(pos + 1).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
+                let ind = out[pos + 1..].iter().find(|n| is_key(n)).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
                 out.insert(pos + 1, format!("{}{entry}", " ".repeat(ind)));
             }
             None => {
@@ -148,7 +154,7 @@ pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String
     // Indent of `metadata:`'s direct children; deeper keys with the same name are left alone.
     let mut child = None;
     for l in yaml.lines() {
-        if !l.trim().is_empty() && !l.trim_start().starts_with('#') {
+        if is_key(l) {
             if indent(l) == 0 {
                 child = None;
             } else if out_in_metadata(&out) && indent(l) == *child.get_or_insert(indent(l)) && l.trim_start().starts_with(&prefix) {
@@ -167,7 +173,7 @@ pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String
                 while out.get(end).is_some_and(|n| indent(n) > 0 || n.trim().is_empty()) {
                     end += 1;
                 }
-                let ind = out.get(pos + 1).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
+                let ind = out[pos + 1..].iter().find(|n| is_key(n)).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
                 out.insert(end, format!("{}{entry}", " ".repeat(ind)));
             }
             None => {
@@ -193,7 +199,7 @@ pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String
 fn out_in_metadata(out: &[String]) -> bool {
     out.iter()
         .rev()
-        .find(|l| indent(l) == 0 && !l.trim().is_empty())
+        .find(|l| indent(l) == 0 && is_key(l))
         .is_some_and(|l| l.trim_end() == "metadata:")
 }
 
@@ -308,6 +314,10 @@ mod tests {
         assert!(with_meta(nested, "source", Some("o/r")).unwrap().contains("    source: x\n"));
         let commented = "---\nmetadata:\n    # note\n  source_tree: old\n---\nb";
         assert!(!with_meta(commented, "source_tree", None).unwrap().contains("old"));
+        let replaced = with_meta(commented, "source_tree", Some("new")).unwrap();
+        assert_eq!(parse_frontmatter(&replaced).unwrap().source_tree.as_deref(), Some("new"));
+        let top = "---\nmetadata:\n  author: z\n# note\n  source: old\n---\nb";
+        assert_eq!(parse_frontmatter(&with_meta(top, "source", Some("new")).unwrap()).unwrap().source.as_deref(), Some("new"));
     }
 
     #[test]
