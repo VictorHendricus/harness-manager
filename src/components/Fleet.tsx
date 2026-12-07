@@ -110,7 +110,15 @@ export function FleetBar({ ctx }: { ctx: FleetCtx }) {
   );
 }
 
-export function Modal(props: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+export function Modal(props: {
+  title: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+  /** Width in px, capped at the window. */
+  width?: number;
+}) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -123,7 +131,12 @@ export function Modal(props: { title: ReactNode; onClose: () => void; children: 
   }, [props.onClose]);
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div className={props.wide ? "modal wide" : "modal"} role="dialog" aria-modal="true">
+      <div
+        className={props.wide ? "modal wide" : "modal"}
+        style={props.width ? { width: `min(${props.width}px, 100%)` } : undefined}
+        role="dialog"
+        aria-modal="true"
+      >
         <div className="modal-head">
           <h3>{props.title}</h3>
           <button className="icon" onClick={props.onClose} aria-label="Close">

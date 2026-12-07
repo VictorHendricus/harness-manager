@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { type FleetStatus, type Setup, api } from "./api";
-import { type ScanState, inventoryOf, skillRows } from "./model";
+import { type CreateResult, type FleetStatus, type Machine, type Setup, api } from "./api";
+import { FLEET, type ScanState, inventoryOf, skillRows } from "./model";
+import { AddMachinesDialog } from "./components/AddMachines";
+import { NewSkillDialog } from "./components/NewSkill";
 import { UpdateBox } from "./components/UpdateBox";
 import { type FleetCtx, type FleetDialog, FleetBar, FleetDialogHost } from "./components/Fleet";
 import { InstructionsView } from "./components/InstructionsView";
@@ -18,6 +20,8 @@ export default function App() {
   const [fleetStatus, setFleetStatus] = useState<FleetStatus | null>(null);
   const [fleetError, setFleetError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<FleetDialog | null>(null);
+  const [addingMachines, setAddingMachines] = useState(false);
+  const [creatingSkill, setCreatingSkill] = useState(false);
 
   const refreshFleet = useCallback(async (fetch = false) => {
     try {
@@ -37,6 +41,26 @@ export default function App() {
       setScans((s) => ({ ...s, [machine]: { status: "error", error: String(e), prev: inventoryOf(s[machine]) } }));
     }
   }, []);
+
+  /** A machine was added to the config: pick it up and scan it. */
+  const machineAdded = useCallback(
+    async (m: Machine) => {
+      setSetup(await api.setup());
+      void rescan(m.id);
+    },
+    [rescan],
+  );
+
+  /** New skill copies are on disk: rescan where they landed and open the first one. */
+  const skillCreated = useCallback(
+    async (name: string, created: CreateResult[]) => {
+      await Promise.all([...new Set(created.map((r) => r.machine))].map(rescan));
+      if (created.some((r) => r.location === FLEET)) void refreshFleet(false);
+      setView("skills");
+      setSelected({ name, machine: created[0].machine, location: created[0].location });
+    },
+    [rescan, refreshFleet],
+  );
 
   useEffect(() => {
     api
@@ -65,13 +89,13 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!selected || dialog) return;
+    if (!selected || dialog || creatingSkill || addingMachines) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !(e.target as HTMLElement).closest(".cm-editor")) setSelected(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selected, dialog]);
+  }, [selected, dialog, creatingSkill, addingMachines]);
 
   if (setupError) return <div className="fatal">Could not load configuration: {setupError}</div>;
   if (!setup || !fleet) return <div className="fatal muted">Loading…</div>;
@@ -94,7 +118,12 @@ export default function App() {
             Instructions <span className="count">{instrCount}</span>
           </button>
         </nav>
-        <div className="section-label">Machines</div>
+        <div className="section-label side-head">
+          Machines
+          <button className="icon add-machine" title="Add machines…" aria-label="Add machines" onClick={() => setAddingMachines(true)}>
+            +
+          </button>
+        </div>
         {setup.machines.map((m) => {
           const s = scans[m.id];
           const inv = inventoryOf(s);
@@ -138,7 +167,14 @@ export default function App() {
         {view === "skills" ? (
           <div className="skills-view">
             <FleetBar ctx={fleet} />
-            <SkillsMatrix setup={setup} scans={scans} selected={selected} onSelect={setSelected} fleet={fleet} />
+            <SkillsMatrix
+              setup={setup}
+              scans={scans}
+              selected={selected}
+              onSelect={setSelected}
+              fleet={fleet}
+              onNew={() => setCreatingSkill(true)}
+            />
             {selected && <div className="scrim" onClick={() => setSelected(null)} />}
             {selected && (
               <SkillDetail
@@ -157,6 +193,12 @@ export default function App() {
         )}
       </main>
       <FleetDialogHost ctx={fleet} dialog={dialog} onClose={() => setDialog(null)} />
+      {addingMachines && (
+        <AddMachinesDialog setup={setup} scans={scans} onAdded={machineAdded} onClose={() => setAddingMachines(false)} />
+      )}
+      {creatingSkill && (
+        <NewSkillDialog setup={setup} scans={scans} onCreated={skillCreated} onClose={() => setCreatingSkill(false)} />
+      )}
     </div>
   );
 }

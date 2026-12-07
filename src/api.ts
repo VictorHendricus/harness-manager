@@ -132,8 +132,37 @@ export interface SkillFile {
   content: string | null;
 }
 
+/** A host from `~/.ssh/config`. */
+export interface SshHost {
+  alias: string;
+  aliases: string[];
+  /** Id of the machine that already uses this host. */
+  added_as: string | null;
+}
+
+export interface Probe {
+  hostname: string;
+  /** Ids of the harnesses found on the host. */
+  harnesses: string[];
+}
+
+export interface NewSkillTarget {
+  machine: string;
+  location: string;
+}
+
+export interface CreateResult extends NewSkillTarget {
+  ok: boolean;
+  message: string;
+}
+
 export const api = {
   setup: () => invoke<Setup>("get_setup"),
+  listSshHosts: () => invoke<SshHost[]>("list_ssh_hosts"),
+  probeHost: (dest: string) => invoke<Probe>("probe_host", { dest }),
+  addMachine: (dest: string) => invoke<Machine>("add_machine", { dest }),
+  createSkill: (args: { name: string; description: string; body: string; targets: NewSkillTarget[] }) =>
+    invoke<CreateResult[]>("create_skill", args),
   scan: (machine: string) => invoke<Inventory>("scan_machine", { machine }),
   writeInstructions: (machine: string, location: string, content: string, expected: string | null) =>
     invoke<WriteOutcome>("write_instructions", { machine, location, content, expected }),

@@ -43,6 +43,7 @@ export function SkillsMatrix(props: {
   selected: SkillSelection | null;
   onSelect: (s: SkillSelection) => void;
   fleet: FleetCtx;
+  onNew: () => void;
 }) {
   const { setup, scans } = props;
   const [query, setQuery] = useState("");
@@ -97,6 +98,10 @@ export function SkillsMatrix(props: {
             </button>
           ))}
         </div>
+        <div className="sp" />
+        <button className="primary" onClick={props.onNew} title="Write a new skill and choose where to install it">
+          + New skill
+        </button>
       </div>
       <div className="matrix-scroll">
         <table className="matrix">

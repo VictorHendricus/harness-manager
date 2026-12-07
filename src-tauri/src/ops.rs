@@ -11,7 +11,7 @@ use crate::harness::{self, Location, LocationKind};
 use crate::host::{CONFLICT_EXIT, Host, PRELUDE, ScriptError, sq};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -138,6 +138,47 @@ pub async fn write_skill_md(
     let host = Host::for_machine(cfg.machine(machine)?);
     let path = format!("\"$H\"/{}/{}/SKILL.md", sq(&loc.home_rel), sq(skill));
     run_write(&host, &write_file_script(&path, content.as_bytes(), expected)).await
+}
+
+/// Where a new skill goes.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewTarget {
+    pub machine: String,
+    pub location: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateResult {
+    pub machine: String,
+    pub location: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+/// Create a new skill in each target. A target that already has the skill is left alone
+/// and reported, so one clash never blocks the others.
+pub async fn create_skill(
+    cfg: &Config,
+    name: &str,
+    description: &str,
+    body: &str,
+    targets: &[NewTarget],
+) -> Result<Vec<CreateResult>> {
+    let content = crate::skill::render_new(name, description, body).map_err(anyhow::Error::msg)?;
+    if targets.is_empty() {
+        bail!("choose at least one folder to install the skill in");
+    }
+    let results = futures::future::join_all(targets.iter().map(|t| async {
+        let outcome = write_skill_md(cfg, &t.machine, &t.location, name, &content, None).await;
+        let (ok, message) = match outcome {
+            Ok(WriteOutcome::Ok { .. }) => (true, "created".to_string()),
+            Ok(WriteOutcome::Conflict { .. }) => (false, "a skill with this name already exists there".to_string()),
+            Err(e) => (false, format!("{e:#}")),
+        };
+        CreateResult { machine: t.machine.clone(), location: t.location.clone(), ok, message }
+    }))
+    .await;
+    Ok(results)
 }
 
 /// Copy a whole skill folder from one machine/location to another.

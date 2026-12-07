@@ -63,7 +63,8 @@ pub struct SkillCopy {
     pub lints: Vec<String>,
 }
 
-pub fn build_script(locations: &[Location]) -> String {
+/// Identity and harness-binary detection: the part of a scan that needs no file contents.
+fn detect_script() -> String {
     let mut s = String::from(PRELUDE);
     s.push_str(
         r#"
@@ -84,6 +85,11 @@ printf 'P\t%s\t%s\n' "$(hostname 2>/dev/null || uname -n)" "$H"
             s.push_str(&format!("printf 'B\\t%s\\t%s\\n' {} \"$({probe} || true)\"\n", sq(b)));
         }
     }
+    s
+}
+
+pub fn build_script(locations: &[Location]) -> String {
+    let mut s = detect_script();
     for loc in locations {
         let id = sq(&loc.id);
         let path = format!("\"$H\"/{}", sq(&loc.home_rel));
@@ -196,6 +202,29 @@ pub fn parse(machine: &str, out: &str, elapsed: Duration) -> Inventory {
         }
     }
     inv
+}
+
+/// Which harnesses a host has, without reading any of its files. Used to preview a
+/// machine before it is added.
+#[derive(Debug, Clone, Serialize)]
+pub struct Probe {
+    pub hostname: String,
+    /// Ids of the harnesses found.
+    pub harnesses: Vec<String>,
+}
+
+pub async fn probe(machine: &MachineConfig) -> Result<Probe> {
+    let host = Host::for_machine(machine);
+    let mut script = detect_script();
+    script.push_str("exit 0\n");
+    let out = host.run(&script, Duration::from_secs(25)).await?;
+    let inv = parse(&machine.id, &String::from_utf8_lossy(&out), Duration::ZERO);
+    let harnesses = harness::harness_infos()
+        .iter()
+        .filter(|h| installed(&inv, h))
+        .map(|h| h.id.to_string())
+        .collect();
+    Ok(Probe { hostname: inv.hostname, harnesses })
 }
 
 pub async fn scan(cfg: &Config, machine: &MachineConfig) -> Result<Inventory> {

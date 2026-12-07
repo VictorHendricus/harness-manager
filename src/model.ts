@@ -48,7 +48,7 @@ export interface SkillRow {
 }
 
 /** Installed = a binary (or macOS app bundle) was found. Mirrors `scan::installed`. */
-function harnessInstalled(inv: Inventory, h: HarnessInfo) {
+export function harnessInstalled(inv: Inventory, h: HarnessInfo) {
   return h.binaries.some((b) => inv.binaries[b]);
 }
 
