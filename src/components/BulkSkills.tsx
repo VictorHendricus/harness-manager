@@ -25,7 +25,7 @@ export async function perMachine<T extends { machine: string }, R>(items: T[], f
   return out;
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export interface Folder {
   machine: string;
@@ -100,7 +100,7 @@ export function FolderPicker(props: {
 }
 
 /** One chip per selected skill; with `sources`, also where its files come from. */
-function SkillList({ setup, rows, sources }: { setup: Setup; rows: SkillRow[]; sources?: boolean }) {
+export function SkillList({ setup, rows, sources }: { setup: Setup; rows: SkillRow[]; sources?: boolean }) {
   return (
     <div className="bulk-skills">
       {rows.map((r) => {
@@ -119,7 +119,7 @@ function SkillList({ setup, rows, sources }: { setup: Setup; rows: SkillRow[]; s
   );
 }
 
-interface Outcome {
+export interface Outcome {
   skill: string;
   machine: string;
   location: string;
@@ -127,7 +127,7 @@ interface Outcome {
   message: string;
 }
 
-function Outcomes({ setup, outcomes }: { setup: Setup; outcomes: Outcome[] }) {
+export function Outcomes({ setup, outcomes }: { setup: Setup; outcomes: Outcome[] }) {
   const bad = outcomes.filter((o) => !o.ok);
   return (
     <>
@@ -151,7 +151,7 @@ function Outcomes({ setup, outcomes }: { setup: Setup; outcomes: Outcome[] }) {
 }
 
 /** After a bulk write: rescan what changed and offer a commit when the repo changed. */
-async function settle(fleet: FleetCtx, done: Outcome[], commitMessage: string) {
+export async function settle(fleet: FleetCtx, done: Outcome[], commitMessage: string) {
   const ok = done.filter((o) => o.ok);
   await Promise.all([...new Set(ok.map((o) => o.machine))].map(fleet.rescan));
   if (ok.some((o) => o.location === FLEET)) {
@@ -175,7 +175,7 @@ function foldersFor(setup: Setup, scans: Record<string, ScanState>) {
 }
 
 /** Progress and results of one batch. Closing waits for the batch, then offers the commit. */
-function useBatch(onClose: () => void) {
+export function useBatch(onClose: () => void) {
   const [progress, setProgress] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
   const [commit, setCommit] = useState<(() => void) | null>(null);
@@ -200,28 +200,44 @@ function useBatch(onClose: () => void) {
 
 type AddState = "add" | "same" | "differs";
 
-/** Copy several skills into folders on any machine. */
-export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanState>; rows: SkillRow[]; fleet: FleetCtx; onClose: () => void }) {
-  const { setup, scans, rows } = props;
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [overwrite, setOverwrite] = useState(false);
-  const { progress, setProgress, outcomes, finish, close, busy } = useBatch(props.onClose);
+/** A skill to put into folders: its name, the tree it would write, and where it already is. */
+export interface Want {
+  name: string;
+  tree: string;
+  copies: CopyRef[];
+}
 
+export interface Planned {
+  skill: string;
+  machine: string;
+  location: string;
+  /** The tree it writes. */
+  tree: string;
+  /** The copy this replaces, if any. */
+  existing?: CopyRef;
+}
+
+/**
+ * Which folders each skill would be added to, overwrite or leave alone, and the writes
+ * for the ticked folders. Two folders can hold the same physical skill (a symlink): it
+ * is written once, and `spread` reports that result for both. Different content for one
+ * folder is not merged: the later write then fails its conflict check.
+ */
+export function useAddPlan(setup: Setup, scans: Record<string, ScanState>, wants: Want[], picked: Set<string>, overwrite: boolean) {
   const folders = useMemo(
     () =>
       foldersFor(setup, scans).map((g) => ({
         machine: g.machine,
         folders: g.opts.map((o) => {
-          const states = rows.map((r) => {
-            const src = sourceOf(r);
-            const existing = r.copies.find((c) => c.machine === o.machine && c.copy.location === o.location);
-            const state: AddState = !existing ? "add" : existing.copy.tree_sha === src.copy.tree_sha ? "same" : "differs";
-            return { row: r, src, existing, state };
+          const states = wants.map((w) => {
+            const existing = w.copies.find((c) => c.machine === o.machine && c.copy.location === o.location);
+            const state: AddState = !existing ? "add" : existing.copy.tree_sha === w.tree ? "same" : "differs";
+            return { skill: w.name, tree: w.tree, existing, state };
           });
           return { ...o, states };
         }),
       })),
-    [setup, scans, rows],
+    [setup, scans, wants],
   );
 
   const count = (states: { state: AddState }[], s: AddState) => states.filter((x) => x.state === s).length;
@@ -254,29 +270,41 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
     }),
   }));
 
-  const all = folders.flatMap((g) =>
+  const all: Planned[] = folders.flatMap((g) =>
     g.folders
       .filter((f) => picked.has(copyKey(f.machine, f.location)))
       .flatMap((f) =>
         f.states
           .filter((s) => s.state === "add" || (overwrite && s.state === "differs"))
-          .map((s) => ({ machine: f.machine, location: f.location, src: s.src, existing: s.existing, skill: s.row.name })),
+          .map((s) => ({ machine: f.machine, location: f.location, tree: s.tree, existing: s.existing, skill: s.skill })),
       ),
   );
-  // Two folders can hold the same physical skill (a symlink); write it once and
-  // report the result for both. Different content for one folder is not merged:
-  // the later write then fails its conflict check.
-  const physical = (p: (typeof all)[number]) =>
-    p.existing ? [p.machine, p.existing.copy.real_dir ?? p.existing.copy.dir, p.skill, p.src.copy.tree_sha].join("\u0000") : null;
-  const firstOf = new Map<string, (typeof all)[number]>();
+  const physical = (p: Planned) =>
+    p.existing ? [p.machine, p.existing.copy.real_dir ?? p.existing.copy.dir, p.skill, p.tree].join("\u0000") : null;
+  const firstOf = new Map<string, Planned>();
   for (const p of all) {
     const k = physical(p);
     if (k && !firstOf.has(k)) firstOf.set(k, p);
   }
-  const plan = all.filter((p) => {
-    const k = physical(p);
-    return !k || firstOf.get(k) === p;
-  });
+  const lead = (p: Planned) => firstOf.get(physical(p) ?? "") ?? p;
+  const plan = all.filter((p) => lead(p) === p);
+  const spread = (written: Outcome[]): Outcome[] =>
+    all.map((p) => {
+      const r = written[plan.indexOf(lead(p))];
+      return lead(p) === p ? r : { ...r, skill: p.skill, location: p.location, message: r.ok ? "same folder, done" : r.message };
+    });
+  return { groups, plan, spread };
+}
+
+/** Copy several skills into folders on any machine. */
+export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanState>; rows: SkillRow[]; fleet: FleetCtx; onClose: () => void }) {
+  const { setup, scans, rows } = props;
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [overwrite, setOverwrite] = useState(false);
+  const { progress, setProgress, outcomes, finish, close, busy } = useBatch(props.onClose);
+  const sources = useMemo(() => new Map(rows.map((r) => [r.name, sourceOf(r)])), [rows]);
+  const wants = useMemo(() => rows.map((r) => ({ name: r.name, tree: sources.get(r.name)!.copy.tree_sha, copies: r.copies })), [rows, sources]);
+  const { groups, plan, spread } = useAddPlan(setup, scans, wants, picked, overwrite);
 
   async function run() {
     let done = 0;
@@ -284,9 +312,10 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
     const written = await perMachine(plan, async (p): Promise<Outcome> => {
       const base = { skill: p.skill, machine: p.machine, location: p.location };
       try {
+        const src = sources.get(p.skill)!;
         const r = await api.syncSkill({
-          srcMachine: p.src.machine,
-          srcLocation: p.src.copy.location,
+          srcMachine: src.machine,
+          srcLocation: src.copy.location,
           skill: p.skill,
           dstMachine: p.machine,
           dstLocation: p.location,
@@ -301,11 +330,7 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
         setProgress(`${++done}/${plan.length}`);
       }
     });
-    const results = all.map((p) => {
-      const lead = firstOf.get(physical(p) ?? "") ?? p;
-      const r = written[plan.indexOf(lead)];
-      return lead === p ? r : { ...r, skill: p.skill, location: p.location, message: r.ok ? "same folder, done" : r.message };
-    });
+    const results = spread(written);
     const commit = await settle(props.fleet, results, `Add ${rows.map((r) => r.name).join(", ")}`);
     finish(results, commit);
   }

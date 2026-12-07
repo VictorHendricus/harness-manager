@@ -1,8 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type ActionResult, type CopyRef, type FleetAction, type FleetPlan, type FleetStatus, type Setup, api } from "../api";
 import { RegistryDialog } from "./Registry";
+import { InstallStackDialog } from "./Stack";
 import { TrackDialog, UpdatesDialog } from "./Upstream";
-import { FLEET, type SkillRow, harnessNames, locationLabel, machineLabel, machineSlot } from "../model";
+import { FLEET, type ScanState, type SkillRow, harnessNames, locationLabel, machineLabel, machineSlot } from "../model";
 
 /** Fleet state and actions shared by the bar, the matrix and the drawer. */
 export interface FleetCtx {
@@ -14,6 +15,7 @@ export interface FleetCtx {
   open: (d: FleetDialog) => void;
   /** Repo copies by skill name (from the fleet machine's latest scan). */
   repo: Record<string, CopyRef>;
+  scans: Record<string, ScanState>;
 }
 
 export type FleetDialog =
@@ -22,7 +24,8 @@ export type FleetDialog =
   | { kind: "add"; from: CopyRef; row: SkillRow }
   | { kind: "registry"; source?: string; only?: string }
   | { kind: "updates" }
-  | { kind: "track"; name: string };
+  | { kind: "track"; name: string }
+  | { kind: "stack" };
 
 export function FleetBar({ ctx }: { ctx: FleetCtx }) {
   const { setup, status } = ctx;
@@ -193,6 +196,7 @@ export function FleetDialogHost({ ctx, dialog, onClose }: { ctx: FleetCtx; dialo
   if (!dialog) return null;
   if (dialog.kind === "commit") return <CommitDialog key="commit" ctx={ctx} {...dialog} onClose={onClose} />;
   if (dialog.kind === "deploy") return <DeployDialog key={`deploy-${dialog.only}`} ctx={ctx} only={dialog.only} onClose={onClose} />;
+  if (dialog.kind === "stack") return <InstallStackDialog setup={ctx.setup} scans={ctx.scans} fleet={ctx} onClose={onClose} />;
   if (dialog.kind === "registry") return <RegistryDialog ctx={ctx} source={dialog.source} only={dialog.only} onClose={onClose} />;
   if (dialog.kind === "updates") return <UpdatesDialog ctx={ctx} onClose={onClose} />;
   if (dialog.kind === "track") return <TrackDialog key={dialog.name} ctx={ctx} name={dialog.name} onClose={onClose} />;

@@ -32,7 +32,7 @@ function statusOf(ctx: FleetCtx, source: string, c: RegistryCandidate): Status {
 
 const looksLikeSource = (q: string) => /^[\w.-]+\/[\w.-]+/.test(q.trim()) || /^https?:\/\//.test(q.trim());
 
-const stripFrontmatter = (s: string) => s.replace(/^---\n[\s\S]*?\n---\n?/, "");
+export const stripFrontmatter = (s: string) => s.replace(/^---\n[\s\S]*?\n---\n?/, "");
 
 export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: string; onClose: () => void }) {
   const { ctx } = props;
@@ -218,7 +218,10 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
         <p className="muted small">
           Uses the <span className="mono">skills</span> CLI from skills.sh on {ctx.setup.fleet?.machine}. Fetching downloads the source into a
           staging folder for review. Chosen skills are copied into <span className="mono">{ctx.status?.skills_path ?? "the repo"}</span> with
-          their source recorded in <code>metadata.source</code>, then deployed like any other fleet skill.
+          their source recorded in <code>metadata.source</code>, then deployed like any other fleet skill.{" "}
+          <button className="link" onClick={() => ctx.open({ kind: "stack" })}>
+            Install from a .skillstack file instead…
+          </button>
         </p>
       )}
 

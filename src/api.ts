@@ -214,6 +214,12 @@ export const api = {
   /** Record `source` on a repo skill (`write: false` only compares). `id`: staging folder from registryFetch. */
   registryAttach: (args: { name: string; source: string; id: string; write: boolean }) =>
     invoke<{ matches: boolean }>("registry_attach", args),
+  stackDefaultPath: (name: string) => invoke<string>("stack_default_path", { name }),
+  stackExport: (args: { name: string; note: string; items: { machine: string; location: string; skill: string }[]; path: string }) =>
+    invoke<{ path: string; bytes: number }>("stack_export", args),
+  stackRead: (content: string) => invoke<StackPreview>("stack_read", { content }),
+  stackInstall: (content: string, items: StackInstallItem[]) => invoke<StackInstallResult[]>("stack_install", { content, items }),
+  stackReveal: (path: string) => invoke<void>("stack_reveal", { path }),
 };
 
 export type UpstreamStatus = "current" | "update" | "missing" | "error";
@@ -229,6 +235,38 @@ export interface Outdated {
   staging: string | null;
   upstream: RegistryCandidate | null;
   message: string | null;
+}
+
+/** A `.skillstack` file, as read before installing. */
+export interface StackPreview {
+  name: string;
+  note: string;
+  skills: {
+    name: string;
+    description: string | null;
+    /** Same hash a scan reports, so it compares with installed copies. */
+    tree: string;
+    files: string[];
+    bytes: number;
+    content: string;
+    lints: string[];
+  }[];
+}
+
+export interface StackInstallItem {
+  skill: string;
+  machine: string;
+  location: string;
+  /** Tree of the copy this replaces (`null` = must not exist yet). */
+  expected_tree: string | null;
+}
+
+export interface StackInstallResult {
+  skill: string;
+  machine: string;
+  location: string;
+  ok: boolean;
+  message: string;
 }
 
 export interface RegistryHit {

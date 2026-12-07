@@ -17,6 +17,7 @@ import {
   targetsText,
 } from "../model";
 import { BulkAddDialog, BulkRemoveDialog } from "./BulkSkills";
+import { ShareStackDialog } from "./Stack";
 import type { FleetCtx } from "./Fleet";
 
 export interface SkillSelection {
@@ -26,7 +27,7 @@ export interface SkillSelection {
 }
 
 type Filter = "all" | "attention" | "local";
-type Bulk = "add" | "remove";
+type Bulk = "add" | "remove" | "share";
 
 const MARK: Record<CellState, string> = { ok: "✓", edited: "≠", missing: "+", stray: "−", na: "", local: "", empty: "" };
 const CELL_TITLE: Record<CellState, string> = {
@@ -128,6 +129,9 @@ export function SkillsMatrix(props: {
           ))}
         </div>
         <div className="sp" />
+        <button onClick={() => props.fleet.open({ kind: "stack" })} title="Install skills from a .skillstack file someone sent you">
+          Install stack…
+        </button>
         <button className="primary" onClick={props.onNew} title="Write a new skill and choose where to install it">
           + New skill
         </button>
@@ -239,12 +243,16 @@ export function SkillsMatrix(props: {
           <button onClick={() => setBulk("remove")} title="Delete the selected skills from chosen folders">
             Remove from…
           </button>
+          <button onClick={() => setBulk("share")} title="Save the selected skills into one file to send to someone">
+            Share…
+          </button>
           <button className="ghost" onClick={() => setChecked(new Set())}>
             Clear
           </button>
         </div>
       )}
       {bulk === "add" && <BulkAddDialog setup={setup} scans={scans} rows={picked} fleet={props.fleet} onClose={() => setBulk(null)} />}
+      {bulk === "share" && <ShareStackDialog setup={setup} rows={picked} onClose={() => setBulk(null)} />}
       {bulk === "remove" && <BulkRemoveDialog setup={setup} rows={picked} fleet={props.fleet} onClose={() => setBulk(null)} />}
     </div>
   );

@@ -471,18 +471,38 @@ pub async fn install(
     items: &[InstallItem],
 ) -> Result<Vec<InstallResult>> {
     let (_, decoded) = decode(content)?;
-    let mut out = Vec::new();
-    for chunk in items.chunks(PARALLEL) {
-        out.extend(
-            futures::future::join_all(
-                chunk
-                    .iter()
-                    .map(|item| install_reported(cfg, &decoded, item)),
-            )
-            .await,
-        );
+    // Machines in parallel, one write at a time per machine: two folders there can
+    // be the same directory (a symlink), and parallel writes to it would race.
+    let mut machines: Vec<&str> = Vec::new();
+    for item in items {
+        if !machines.contains(&item.machine.as_str()) {
+            machines.push(&item.machine);
+        }
     }
-    Ok(out)
+    let done = futures::future::join_all(
+        machines
+            .iter()
+            .map(|m| install_machine(cfg, &decoded, items, m)),
+    )
+    .await;
+    let mut out: Vec<(usize, InstallResult)> = done.into_iter().flatten().collect();
+    out.sort_by_key(|(i, _)| *i);
+    Ok(out.into_iter().map(|(_, r)| r).collect())
+}
+
+async fn install_machine(
+    cfg: &Config,
+    decoded: &[Decoded],
+    items: &[InstallItem],
+    machine: &str,
+) -> Vec<(usize, InstallResult)> {
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if item.machine == machine {
+            out.push((i, install_reported(cfg, decoded, item).await));
+        }
+    }
+    out
 }
 
 async fn install_reported(cfg: &Config, decoded: &[Decoded], item: &InstallItem) -> InstallResult {
