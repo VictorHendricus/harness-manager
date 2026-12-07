@@ -186,7 +186,8 @@ fn control_dir() -> Option<PathBuf> {
     if socket_dir_fits(&preferred) && std::fs::create_dir_all(&preferred).is_ok() {
         return Some(preferred);
     }
-    let uid = std::fs::metadata(dirs::home_dir()?).ok()?.uid();
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
     let dir = PathBuf::from(format!("/tmp/hm-{uid}"));
     let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
     // /tmp is shared: only use a real directory that we own and nobody else can enter.
