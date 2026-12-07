@@ -1,0 +1,582 @@
+//! Skill stacks: several skills packed into one `.skillstack` file, to hand to someone else.
+//!
+//! The file is JSON: every file of every skill, base64-encoded, with its executable bit.
+//! It is read-only data on the receiving side: paths are checked before anything is
+//! written, and installing goes through the same hash check, backup and temp-folder
+//! rename as every other write.
+
+use crate::config::Config;
+use crate::harness::LocationKind;
+use crate::host::{CONFLICT_EXIT, Host, PRELUDE, sq};
+use crate::ops::{self, BACKUP_FN, TIMEOUT, WriteOutcome};
+use crate::skill;
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+pub const FORMAT: &str = "harness-manager/skill-stack";
+pub const VERSION: u32 = 1;
+pub const EXTENSION: &str = "skillstack";
+/// Decoded size limit for a whole stack.
+const MAX_BYTES: usize = 64 << 20;
+const MAX_FILES: usize = 5000;
+/// SSH sessions in flight at once (sshd allows 10 per connection by default).
+const PARALLEL: usize = 4;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Stack {
+    pub format: String,
+    pub version: u32,
+    pub name: String,
+    #[serde(default)]
+    pub note: String,
+    pub skills: Vec<StackSkill>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StackSkill {
+    pub name: String,
+    pub files: Vec<StackFile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StackFile {
+    /// Relative to the skill folder, `/`-separated.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exec: bool,
+    /// File contents, base64.
+    pub data: String,
+}
+
+/// A file path inside a skill folder: relative, no `.`/`..`, no hidden parts (which
+/// `tree` ignores), and nothing the scripts or the hash listing cannot carry.
+fn check_path(p: &str) -> Result<()> {
+    let bad = p.is_empty()
+        || p.len() > 1024
+        || p.starts_with('/')
+        || p.chars().any(|c| c.is_control() || c == '\\')
+        || p.split('/')
+            .any(|part| part.is_empty() || part.starts_with('.'));
+    if bad {
+        bail!("invalid file path {p:?}");
+    }
+    Ok(())
+}
+
+/// A skill with its files decoded and checked.
+pub struct Decoded {
+    pub name: String,
+    pub files: Vec<(String, bool, Vec<u8>)>,
+}
+
+impl Decoded {
+    /// Same hash as the shell `tree` helper: sha256 of `sha256sum`'s listing sorted by path.
+    pub fn tree(&self) -> String {
+        let mut lines: Vec<(String, String)> = self
+            .files
+            .iter()
+            .map(|(p, _, data)| (format!("./{p}"), hex(&Sha256::digest(data))))
+            .collect();
+        lines.sort();
+        let listing: String = lines.iter().map(|(p, h)| format!("{h}  {p}\n")).collect();
+        hex(&Sha256::digest(listing.as_bytes()))
+    }
+
+    pub fn skill_md(&self) -> String {
+        let md = self
+            .files
+            .iter()
+            .find(|(p, _, _)| p == "SKILL.md")
+            .map(|(_, _, d)| d.as_slice());
+        String::from_utf8_lossy(md.unwrap_or_default()).into_owned()
+    }
+
+    fn bytes(&self) -> usize {
+        self.files.iter().map(|(_, _, d)| d.len()).sum()
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Parse and check a stack file. Nothing in it is trusted until this passes.
+pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
+    let stack: Stack = serde_json::from_str(content).context("not a skill stack file")?;
+    if stack.format != FORMAT {
+        bail!("not a skill stack file");
+    }
+    if stack.version != VERSION {
+        bail!(
+            "stack format version {} is not supported; update Harness Manager",
+            stack.version
+        );
+    }
+    if stack.skills.is_empty() {
+        bail!("the stack has no skills");
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut names = HashSet::new();
+    let (mut total, mut count) = (0, 0);
+    let mut out = Vec::new();
+    for s in &stack.skills {
+        ops::check_skill_name(&s.name)?;
+        if s.name.chars().any(|c| c.is_control()) {
+            bail!("invalid skill name {:?}", s.name);
+        }
+        if !names.insert(s.name.as_str()) {
+            bail!("skill {} appears twice", s.name);
+        }
+        let mut paths = HashSet::new();
+        let mut files = Vec::new();
+        for f in &s.files {
+            check_path(&f.path).with_context(|| format!("in skill {}", s.name))?;
+            if !paths.insert(f.path.as_str()) {
+                bail!("{}: {} appears twice", s.name, f.path);
+            }
+            let data = b64
+                .decode(&f.data)
+                .with_context(|| format!("{}: {} is not valid base64", s.name, f.path))?;
+            total += data.len();
+            count += 1;
+            if total > MAX_BYTES || count > MAX_FILES {
+                bail!("the stack is too large");
+            }
+            files.push((f.path.clone(), f.exec, data));
+        }
+        // A path cannot be both a file and a folder.
+        for p in &paths {
+            let mut prefix = String::new();
+            for part in p.split('/') {
+                if !prefix.is_empty() && paths.contains(prefix.as_str()) {
+                    bail!("{}: {prefix} is both a file and a folder", s.name);
+                }
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(part);
+            }
+        }
+        if !paths.contains("SKILL.md") {
+            bail!("{} has no SKILL.md", s.name);
+        }
+        out.push(Decoded {
+            name: s.name.clone(),
+            files,
+        });
+    }
+    Ok((stack, out))
+}
+
+/* ---------------- export ---------------- */
+
+#[derive(Debug, Deserialize)]
+pub struct ExportItem {
+    pub machine: String,
+    pub location: String,
+    pub skill: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Exported {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// Where a stack is saved unless the user picks another path: Downloads, else home.
+pub fn default_path(name: &str) -> String {
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let file = format!("{}.{EXTENSION}", file_stem(name));
+    let full = dir.join(file);
+    match dirs::home_dir().and_then(|h| {
+        full.strip_prefix(h)
+            .ok()
+            .map(|r| format!("~/{}", r.display()))
+    }) {
+        Some(short) => short,
+        None => full.display().to_string(),
+    }
+}
+
+fn file_stem(name: &str) -> String {
+    let s: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let s = s.trim_matches('-').to_string();
+    if s.is_empty() { "skills".into() } else { s }
+}
+
+pub fn expand(path: &str) -> Result<PathBuf> {
+    let p = path.trim();
+    if p.is_empty() {
+        bail!("choose where to save the stack");
+    }
+    let p = match p.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().context("no home folder")?.join(rest),
+        None => PathBuf::from(p),
+    };
+    if !p.is_absolute() {
+        bail!("use a full path, e.g. ~/Downloads/skills.{EXTENSION}");
+    }
+    Ok(p)
+}
+
+/// Read every file of one skill folder.
+async fn pack(cfg: &Config, item: &ExportItem) -> Result<Decoded> {
+    ops::check_skill_name(&item.skill)?;
+    let loc = ops::location(cfg, &item.machine, &item.location, LocationKind::SkillsDir)?;
+    let host = Host::for_machine(cfg.machine(&item.machine)?);
+    let script = format!(
+        r#"{PRELUDE}
+set -e
+d="$H"/{rel}/{name}
+[ -f "$d/SKILL.md" ] || {{ echo "no such skill: $d" >&2; exit 1; }}
+cd "$d"
+find . -type f ! -path '*/.*' | LC_ALL=C sort | while IFS= read -r f; do
+  x=0; [ -x "$f" ] && x=1
+  printf '%s\t%s\t%s\n' "$f" "$x" "$(b64 < "$f")"
+done
+"#,
+        rel = sq(&loc.home_rel),
+        name = sq(&item.skill),
+    );
+    let out = host
+        .run(&script, TIMEOUT)
+        .await
+        .with_context(|| format!("reading {}", item.skill))?;
+    let text = String::from_utf8_lossy(&out);
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut files = Vec::new();
+    for line in text.lines() {
+        let mut it = line.splitn(3, '\t');
+        let (Some(p), Some(x), Some(data)) = (it.next(), it.next(), it.next()) else {
+            bail!("{}: a file name has a tab or newline in it", item.skill);
+        };
+        let p = p.strip_prefix("./").unwrap_or(p);
+        check_path(p).with_context(|| format!("in skill {}", item.skill))?;
+        files.push((
+            p.to_string(),
+            x == "1",
+            b64.decode(data).context("decoding file")?,
+        ));
+    }
+    Ok(Decoded {
+        name: item.skill.clone(),
+        files,
+    })
+}
+
+/// Pack skills into a stack file at `path`. Never overwrites an existing file.
+pub async fn export(
+    cfg: &Config,
+    name: &str,
+    note: &str,
+    items: &[ExportItem],
+    path: &str,
+) -> Result<Exported> {
+    if name.trim().is_empty() {
+        bail!("give the stack a name");
+    }
+    if items.is_empty() {
+        bail!("choose at least one skill");
+    }
+    let dest = expand(path)?;
+    let mut packed = Vec::new();
+    for chunk in items.chunks(PARALLEL) {
+        for d in futures::future::join_all(chunk.iter().map(|i| pack(cfg, i))).await {
+            packed.push(d?);
+        }
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let stack = Stack {
+        format: FORMAT.into(),
+        version: VERSION,
+        name: name.trim().into(),
+        note: note.trim().into(),
+        skills: packed
+            .into_iter()
+            .map(|d| StackSkill {
+                name: d.name,
+                files: d
+                    .files
+                    .into_iter()
+                    .map(|(path, exec, data)| StackFile {
+                        path,
+                        exec,
+                        data: b64.encode(data),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    let json = serde_json::to_string_pretty(&stack)? + "\n";
+    // The receiver checks the same rules; refuse to write a file they would reject.
+    decode(&json)?;
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                anyhow::anyhow!("{} already exists; pick another name", dest.display())
+            }
+            std::io::ErrorKind::NotFound => anyhow::anyhow!(
+                "folder {} does not exist",
+                dest.parent().unwrap_or(&dest).display()
+            ),
+            _ => anyhow::Error::new(e).context(format!("writing {}", dest.display())),
+        })?;
+    f.write_all(json.as_bytes())?;
+    Ok(Exported {
+        path: dest.display().to_string(),
+        bytes: json.len() as u64,
+    })
+}
+
+/* ---------------- preview ---------------- */
+
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    pub name: String,
+    pub note: String,
+    pub skills: Vec<PreviewSkill>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewSkill {
+    pub name: String,
+    pub description: Option<String>,
+    /// Same hash the scan reports, to compare with installed copies.
+    pub tree: String,
+    pub files: Vec<String>,
+    pub bytes: u64,
+    pub content: String,
+    pub lints: Vec<String>,
+}
+
+pub fn preview(content: &str) -> Result<Preview> {
+    let (stack, decoded) = decode(content)?;
+    Ok(Preview {
+        name: stack.name,
+        note: stack.note,
+        skills: decoded
+            .iter()
+            .map(|d| {
+                let md = d.skill_md();
+                let fm = skill::parse_frontmatter(&md);
+                PreviewSkill {
+                    name: d.name.clone(),
+                    description: fm.as_ref().and_then(|f| f.description.clone()),
+                    tree: d.tree(),
+                    files: d.files.iter().map(|(p, _, _)| p.clone()).collect(),
+                    bytes: d.bytes() as u64,
+                    lints: skill::lint_skill(&d.name, &md, fm.as_ref()),
+                    content: md,
+                }
+            })
+            .collect(),
+    })
+}
+
+/* ---------------- install ---------------- */
+
+#[derive(Debug, Deserialize)]
+pub struct InstallItem {
+    pub skill: String,
+    pub machine: String,
+    pub location: String,
+    /// Tree of the copy this replaces (`None` = must not exist yet).
+    pub expected_tree: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstallResult {
+    pub skill: String,
+    pub machine: String,
+    pub location: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+fn install_script(rel: &str, d: &Decoded, expected: Option<&str>) -> String {
+    let mut files = String::new();
+    for (p, exec, data) in &d.files {
+        let f = format!("\"$tmp\"/{}", sq(p));
+        files.push_str(&format!(
+            "mkdir -p \"$(dirname {f})\"\nbase64 -d > {f} <<'HM_EOF'\n{}HM_EOF\n",
+            ops::heredoc_b64(data)
+        ));
+        if *exec {
+            files.push_str(&format!("chmod +x {f}\n"));
+        }
+    }
+    format!(
+        r#"{PRELUDE}{BACKUP_FN}
+set -e
+d="$H"/{rel}/{name}
+[ -L "$d" ] && d=$(readlink -f "$d")
+exp={exp}
+cur=""; [ -d "$d" ] && cur=$(tree "$d")
+if [ "$cur" != "$exp" ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
+mkdir -p "$(dirname "$d")"
+tmp="$d.hm-tmp.$$"
+rm -rf "$tmp"; mkdir -p "$tmp"
+{files}if [ -d "$d" ]; then backup "$d"; rm -rf "$d"; fi
+mv "$tmp" "$d"
+printf 'OK\t%s\n' "$(tree "$d")"
+"#,
+        rel = sq(rel),
+        name = sq(&d.name),
+        exp = sq(expected.unwrap_or("")),
+    )
+}
+
+async fn install_one(
+    cfg: &Config,
+    decoded: &[Decoded],
+    item: &InstallItem,
+) -> Result<WriteOutcome> {
+    let d = decoded
+        .iter()
+        .find(|d| d.name == item.skill)
+        .with_context(|| format!("{} is not in the stack", item.skill))?;
+    let loc = ops::location(cfg, &item.machine, &item.location, LocationKind::SkillsDir)?;
+    let host = Host::for_machine(cfg.machine(&item.machine)?);
+    ops::run_write(
+        &host,
+        &install_script(&loc.home_rel, d, item.expected_tree.as_deref()),
+    )
+    .await
+}
+
+/// Install skills from a stack into folders. Each item succeeds or fails on its own.
+pub async fn install(
+    cfg: &Config,
+    content: &str,
+    items: &[InstallItem],
+) -> Result<Vec<InstallResult>> {
+    let (_, decoded) = decode(content)?;
+    let mut out = Vec::new();
+    for chunk in items.chunks(PARALLEL) {
+        out.extend(
+            futures::future::join_all(
+                chunk
+                    .iter()
+                    .map(|item| install_reported(cfg, &decoded, item)),
+            )
+            .await,
+        );
+    }
+    Ok(out)
+}
+
+async fn install_reported(cfg: &Config, decoded: &[Decoded], item: &InstallItem) -> InstallResult {
+    let (ok, message) = match install_one(cfg, decoded, item).await {
+        Ok(WriteOutcome::Ok { backup, .. }) => (
+            true,
+            backup.map_or("installed".into(), |b| format!("backed up to {b}")),
+        ),
+        Ok(WriteOutcome::Conflict { .. }) => (
+            false,
+            "changed since the last scan, so it was skipped. Rescan and try again.".into(),
+        ),
+        Err(e) => (false, format!("{e:#}")),
+    };
+    InstallResult {
+        skill: item.skill.clone(),
+        machine: item.machine.clone(),
+        location: item.location.clone(),
+        ok,
+        message,
+    }
+}
+
+/// Open the folder that holds a saved stack in the file manager.
+pub fn reveal(path: &str) -> Result<()> {
+    let p = expand(path)?;
+    if !p.is_file() {
+        bail!("{} does not exist", p.display());
+    }
+    let dir = p.parent().context("no parent folder")?;
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("could not run {opener}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack(files: &[(&str, &str)]) -> String {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        serde_json::json!({
+            "format": FORMAT, "version": VERSION, "name": "t",
+            "skills": [{ "name": "s", "files": files.iter().map(|(p, d)| serde_json::json!({"path": p, "data": b64.encode(d)})).collect::<Vec<_>>() }]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn rejects_paths_that_escape_or_hide() {
+        assert!(decode(&stack(&[("SKILL.md", "x")])).is_ok());
+        for bad in [
+            "../x",
+            "/etc/x",
+            "a/../../x",
+            ".git/config",
+            "a//b",
+            "a\\b",
+            "a\nb",
+            "",
+        ] {
+            assert!(
+                decode(&stack(&[("SKILL.md", "x"), (bad, "y")])).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(
+            decode(&stack(&[("notes.md", "x")])).is_err(),
+            "SKILL.md is required"
+        );
+        assert!(
+            decode(&stack(&[("SKILL.md", "x"), ("a", "1"), ("a/b", "2")])).is_err(),
+            "file and folder"
+        );
+        assert!(
+            decode(&stack(&[("SKILL.md", "x"), ("SKILL.md", "y")])).is_err(),
+            "duplicate"
+        );
+        assert!(decode(r#"{"format":"other","version":1,"name":"t","skills":[]}"#).is_err());
+    }
+
+    #[test]
+    fn file_stems_are_safe() {
+        assert_eq!(file_stem("My stack!"), "My-stack");
+        assert_eq!(file_stem("../.."), "skills");
+    }
+}

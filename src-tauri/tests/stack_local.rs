@@ -1,0 +1,82 @@
+//! Sharing skills as a stack file, against a throwaway $HOME on this machine.
+
+use harness_manager_lib::config::{Config, MachineConfig};
+use harness_manager_lib::scan;
+use harness_manager_lib::stack::{self, ExportItem, InstallItem};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+#[tokio::test]
+async fn export_preview_install() {
+    let home = std::env::temp_dir().join(format!("hm-stack-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    for bin in ["claude", "codex"] {
+        let p = home.join(".local/bin").join(bin);
+        fs::write(&p, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let skill = home.join(".claude/skills/release-notes");
+    fs::create_dir_all(skill.join("scripts")).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: release-notes\ndescription: Draft release notes.\n---\n\nDo it.\n").unwrap();
+    fs::write(skill.join("scripts/run me.sh"), "#!/bin/sh\necho hi\n").unwrap();
+    fs::set_permissions(skill.join("scripts/run me.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(skill.join(".hidden"), "not shared").unwrap();
+    unsafe { std::env::set_var("HOME", &home) };
+    let cfg = Config {
+        machines: vec![MachineConfig { id: "local".into(), label: None, ssh: None }],
+        fleet: None,
+        updates: Default::default(),
+    };
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let src_tree = inv.skills.iter().find(|s| s.name == "release-notes").unwrap().tree_sha.clone();
+
+    // Export: one file, never overwritten.
+    let item = ExportItem { machine: "local".into(), location: "claude-skills".into(), skill: "release-notes".into() };
+    let out = stack::export(&cfg, "My stack", "for you", std::slice::from_ref(&item), "~/my.skillstack").await.unwrap();
+    assert_eq!(out.path, home.join("my.skillstack").display().to_string());
+    let again = stack::export(&cfg, "My stack", "", std::slice::from_ref(&item), "~/my.skillstack").await;
+    assert!(again.unwrap_err().to_string().contains("already exists"));
+    let content = fs::read_to_string(home.join("my.skillstack")).unwrap();
+    assert!(!content.contains("not shared"), "dotfiles stay out");
+
+    // Preview: the tree hash matches what the scan reports for the source.
+    let p = stack::preview(&content).unwrap();
+    assert_eq!((p.name.as_str(), p.note.as_str()), ("My stack", "for you"));
+    assert_eq!(p.skills[0].tree, src_tree);
+    assert_eq!(p.skills[0].files, ["SKILL.md", "scripts/run me.sh"]);
+    assert_eq!(p.skills[0].description.as_deref(), Some("Draft release notes."));
+
+    // Install into a new folder: identical tree, executable bit kept.
+    let into = |expected: Option<&str>| InstallItem {
+        skill: "release-notes".into(),
+        machine: "local".into(),
+        location: "codex-skills".into(),
+        expected_tree: expected.map(str::to_string),
+    };
+    let r = stack::install(&cfg, &content, &[into(None)]).await.unwrap();
+    assert!(r[0].ok, "{r:?}");
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let copy = inv.skills.iter().find(|s| s.name == "release-notes" && s.location == "codex-skills").unwrap();
+    assert_eq!(copy.tree_sha, src_tree);
+    let mode = fs::metadata(home.join(".codex/skills/release-notes/scripts/run me.sh")).unwrap().permissions().mode();
+    assert!(mode & 0o111 != 0, "{mode:o}");
+
+    // An existing copy is replaced only with its current hash, and backed up.
+    fs::write(home.join(".codex/skills/release-notes/SKILL.md"), "mine\n").unwrap();
+    let r = stack::install(&cfg, &content, &[into(None)]).await.unwrap();
+    assert!(!r[0].ok, "{r:?}");
+    assert_eq!(fs::read_to_string(home.join(".codex/skills/release-notes/SKILL.md")).unwrap(), "mine\n");
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let cur = inv.skills.iter().find(|s| s.name == "release-notes" && s.location == "codex-skills").unwrap();
+    let r = stack::install(&cfg, &content, &[into(Some(&cur.tree_sha))]).await.unwrap();
+    assert!(r[0].ok && r[0].message.contains("backed up"), "{r:?}");
+    assert!(fs::read_to_string(home.join(".codex/skills/release-notes/SKILL.md")).unwrap().contains("Do it."));
+
+    // A tampered file is refused before anything is written.
+    let evil = content.replace("\"scripts/run me.sh\"", "\"../../evil.sh\"");
+    assert!(stack::install(&cfg, &evil, &[into(None)]).await.is_err());
+    assert!(!home.join(".codex/evil.sh").exists());
+
+    fs::remove_dir_all(&home).unwrap();
+}
