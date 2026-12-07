@@ -7,7 +7,8 @@
 
 use crate::config::MachineConfig;
 use anyhow::{Context, Result, anyhow, bail};
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -164,22 +165,50 @@ fn runtime_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// `sun_path` holds 104 bytes on macOS/BSD and 108 on Linux; use the smaller.
+const SUN_PATH_LEN: usize = 104;
+/// `ssh` binds the master socket at `<ControlPath>.<16 random chars>` before
+/// renaming it, so that longer name must fit too (with its NUL terminator).
+const MASTER_TEMP_SUFFIX: usize = 17;
+/// `cm-%C` once `%C` expands to a 40-char hex hash.
+const SOCKET_NAME_LEN: usize = 3 + 40;
+
+/// Whether a ControlMaster socket in `dir` fits in a Unix socket address.
+fn socket_dir_fits(dir: &Path) -> bool {
+    dir.as_os_str().len() + 1 + SOCKET_NAME_LEN + MASTER_TEMP_SUFFIX < SUN_PATH_LEN
+}
+
+/// A private directory for ControlMaster sockets whose paths fit in `sun_path`.
+/// macOS's per-user `TMPDIR` is too deep, so fall back to `/tmp/hm-<uid>`.
+/// `None` disables connection sharing rather than failing every ssh call.
+fn control_dir() -> Option<PathBuf> {
+    let preferred = runtime_dir().join("harness-manager");
+    if socket_dir_fits(&preferred) && std::fs::create_dir_all(&preferred).is_ok() {
+        return Some(preferred);
+    }
+    let uid = std::fs::metadata(dirs::home_dir()?).ok()?.uid();
+    let dir = PathBuf::from(format!("/tmp/hm-{uid}"));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    // /tmp is shared: only use a real directory that we own and nobody else can enter.
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    (meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0).then_some(dir)
+}
+
 fn ssh_options() -> Vec<String> {
-    let dir = runtime_dir().join("harness-manager");
-    let _ = std::fs::create_dir_all(&dir);
-    vec![
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ConnectTimeout=10".into(),
-        "-o".into(),
-        "ControlMaster=auto".into(),
-        "-o".into(),
-        format!("ControlPath={}/cm-%C", dir.display()),
-        "-o".into(),
-        "ControlPersist=5m".into(),
-        "-T".into(),
-    ]
+    let mut opts: Vec<String> =
+        vec!["-o".into(), "BatchMode=yes".into(), "-o".into(), "ConnectTimeout=10".into()];
+    if let Some(dir) = control_dir() {
+        opts.extend([
+            "-o".into(),
+            "ControlMaster=auto".into(),
+            "-o".into(),
+            format!("ControlPath={}/cm-%C", dir.display()),
+            "-o".into(),
+            "ControlPersist=5m".into(),
+        ]);
+    }
+    opts.push("-T".into());
+    opts
 }
 
 /// Apps launched from a compositor started on a TTY often lack `SSH_AUTH_SOCK`.
@@ -217,6 +246,15 @@ tree() { (cd "$1" && find . -type f ! -path '*/.*' -exec $SHA {} + | LC_ALL=C so
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_tmpdir_is_too_long_for_control_sockets() {
+        // The TMPDIR from issue #4.
+        let tmp = Path::new("/var/folders/7_/pnb5bwcn6w595gs07q156h440000gn/T/harness-manager");
+        assert!(!socket_dir_fits(tmp));
+        assert!(socket_dir_fits(Path::new("/tmp/hm-501")));
+        assert!(socket_dir_fits(Path::new("/run/user/1000/harness-manager")));
+    }
 
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
