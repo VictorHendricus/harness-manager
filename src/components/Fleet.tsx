@@ -119,9 +119,18 @@ export function Modal(props: {
   /** Width in px, capped at the window. */
   width?: number;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  // What had focus before the dialog opened, read on the first render (before a
+  // field inside it autofocuses), to hand focus back on close.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  // Only the topmost dialog (last in the page) answers Escape and holds focus.
+  const isTop = () => {
+    const all = document.querySelectorAll(".modal");
+    return all[all.length - 1] === box.current;
+  };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && isTop()) {
         e.stopPropagation();
         props.onClose();
       }
@@ -131,20 +140,19 @@ export function Modal(props: {
   }, [props.onClose]);
   // Keep keyboard focus inside the dialog, so nothing behind it can be used
   // while it is open (a batch still running could otherwise be unmounted).
-  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const before = document.activeElement as HTMLElement | null;
-    if (!el.contains(before)) el.focus();
+    if (isTop() && !el.contains(document.activeElement)) el.focus();
     const onFocus = (e: FocusEvent) => {
-      const t = e.target as Element;
-      if (!el.contains(t) && !t.closest?.(".modal")) el.focus();
+      if (isTop() && !el.contains(e.target as Node)) el.focus();
     };
     document.addEventListener("focusin", onFocus);
     return () => {
       document.removeEventListener("focusin", onFocus);
-      if (before?.isConnected) before.focus();
+      // Once closed, hand focus back, unless the next dialog has already taken it.
+      const now = document.activeElement;
+      if (!el.isConnected && opener?.isConnected && (!now || now === document.body)) opener.focus();
     };
   }, []);
   return (

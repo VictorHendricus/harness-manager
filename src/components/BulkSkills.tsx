@@ -264,9 +264,10 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
       ),
   );
   // Two folders can hold the same physical skill (a symlink); write it once and
-  // report the result for both.
+  // report the result for both. Different content for one folder is not merged:
+  // the later write then fails its conflict check.
   const physical = (p: (typeof all)[number]) =>
-    p.existing ? `${p.machine}\u0000${p.existing.copy.real_dir ?? p.existing.copy.dir}` : null;
+    p.existing ? [p.machine, p.existing.copy.real_dir ?? p.existing.copy.dir, p.skill, p.src.copy.tree_sha].join("\u0000") : null;
   const firstOf = new Map<string, (typeof all)[number]>();
   for (const p of all) {
     const k = physical(p);
@@ -303,7 +304,7 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
     const results = all.map((p) => {
       const lead = firstOf.get(physical(p) ?? "") ?? p;
       const r = written[plan.indexOf(lead)];
-      return lead === p ? r : { ...r, location: p.location, message: r.ok ? "same folder, done" : r.message };
+      return lead === p ? r : { ...r, skill: p.skill, location: p.location, message: r.ok ? "same folder, done" : r.message };
     });
     const commit = await settle(props.fleet, results, `Add ${rows.map((r) => r.name).join(", ")}`);
     finish(results, commit);
