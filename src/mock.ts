@@ -163,6 +163,32 @@ export async function installMockIfBrowser() {
           ],
         };
       }
+      case "registry_outdated": {
+        await delay(1200);
+        // Mock: the first tracked repo skill has an update, a skill named "*broken*" fails, the rest are current.
+        type Fm = { source: string | null; machines: string[] | null } | null;
+        const repoInv = fx.inventories.find((i: { machine: string }) => i.machine === fx.setup.fleet?.machine);
+        const tracked = (repoInv?.skills ?? []).filter(
+          (s: { location: string; frontmatter: Fm }) => s.location === "fleet" && s.frontmatter?.source,
+        ) as { name: string; tree_sha: string; content: string; frontmatter: Fm }[];
+        return tracked.map((s, i) => {
+          const status = i === 0 ? "update" : "current";
+          const content = i === 0 ? s.content.replace(/\n## /, "\nA new rule added upstream.\n\n## ") + "\n## Changelog\n\n- New upstream section.\n" : s.content;
+          return {
+            name: s.name,
+            source: s.frontmatter!.source,
+            status,
+            repo_tree: s.tree_sha,
+            targets: s.frontmatter!.machines ?? [],
+            staging: "20261207000000-1",
+            upstream: { name: s.name, description: null, tree: `up-${s.name}`, files: 1, content, lints: [] },
+            message: null,
+          };
+        });
+      }
+      case "registry_attach":
+        await delay(400);
+        return { matches: (args as { name: string }).name.length % 2 === 0 };
       case "registry_import":
         await delay(700);
         return (args as { items: { name: string }[] }).items.map((i) => ({ name: i.name, ok: true, message: "added" }));

@@ -572,6 +572,16 @@ function FleetPanel(props: { row: SkillRow; cur: CopyRef; ctx: FleetCtx; onCompa
           </button>
         </div>
       )}
+      {!repo.copy.frontmatter?.source && (
+        <div className="fp-line">
+          <span className="muted">Source</span>
+          <span className="muted small">not recorded, so updates are not checked</span>
+          <div className="sp" />
+          <button onClick={() => ctx.open({ kind: "track", name: row.name })} title="Record the GitHub repo this skill comes from, to check it for updates">
+            Track upstream…
+          </button>
+        </div>
+      )}
       {msg && <div className={`status small ${msg.ok ? "ok" : "err"}`}>{msg.text}</div>}
     </div>
   );

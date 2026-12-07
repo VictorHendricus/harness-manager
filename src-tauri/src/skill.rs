@@ -73,6 +73,12 @@ fn indent(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
+/// A line that holds YAML content (not blank, not a comment).
+fn is_key(line: &str) -> bool {
+    let t = line.trim_start();
+    !t.is_empty() && !t.starts_with('#')
+}
+
 /// Rewrite the frontmatter so the skill targets `machines` (empty = every machine).
 /// Existing `machine`/`machines` keys, top-level or under `metadata`, are replaced.
 pub fn with_targets(content: &str, machines: &[String]) -> Option<String> {
@@ -112,7 +118,7 @@ pub fn with_targets(content: &str, machines: &[String]) -> Option<String> {
         let entry = format!("machines: [{}]", machines.join(", "));
         match out.iter().position(|l| l.trim_end() == "metadata:") {
             Some(pos) => {
-                let ind = out.get(pos + 1).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
+                let ind = out[pos + 1..].iter().find(|n| is_key(n)).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
                 out.insert(pos + 1, format!("{}{entry}", " ".repeat(ind)));
             }
             None => {
@@ -131,14 +137,29 @@ pub fn with_targets(content: &str, machines: &[String]) -> Option<String> {
     Some(s)
 }
 
+/// The SKILL.md without the frontmatter keys this app writes (targets, source,
+/// source tree), to compare a copy's own content with another copy's.
+pub fn without_app_meta(content: &str) -> String {
+    let stripped = with_meta(content, "source", None)
+        .and_then(|c| with_meta(&c, "source_tree", None))
+        .and_then(|c| with_targets(&c, &[]));
+    stripped.unwrap_or_else(|| content.to_string())
+}
+
 /// Set (or with `None`, remove) a scalar `metadata.<key>` entry in the frontmatter.
 pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String> {
     let (yaml, body) = split_frontmatter(content)?;
     let prefix = format!("{key}:");
     let mut out: Vec<String> = Vec::new();
+    // Indent of `metadata:`'s direct children; deeper keys with the same name are left alone.
+    let mut child = None;
     for l in yaml.lines() {
-        if indent(l) > 0 && out_in_metadata(&out) && l.trim_start().starts_with(&prefix) {
-            continue;
+        if is_key(l) {
+            if indent(l) == 0 {
+                child = None;
+            } else if out_in_metadata(&out) && indent(l) == *child.get_or_insert(indent(l)) && l.trim_start().starts_with(&prefix) {
+                continue;
+            }
         }
         out.push(l.to_string());
     }
@@ -152,7 +173,7 @@ pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String
                 while out.get(end).is_some_and(|n| indent(n) > 0 || n.trim().is_empty()) {
                     end += 1;
                 }
-                let ind = out.get(pos + 1).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
+                let ind = out[pos + 1..].iter().find(|n| is_key(n)).map(|n| indent(n)).filter(|n| *n > 0).unwrap_or(2);
                 out.insert(end, format!("{}{entry}", " ".repeat(ind)));
             }
             None => {
@@ -178,7 +199,7 @@ pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String
 fn out_in_metadata(out: &[String]) -> bool {
     out.iter()
         .rev()
-        .find(|l| indent(l) == 0 && !l.trim().is_empty())
+        .find(|l| indent(l) == 0 && is_key(l))
         .is_some_and(|l| l.trim_end() == "metadata:")
 }
 
@@ -289,6 +310,24 @@ mod tests {
         assert_eq!(parse_frontmatter(&bare).unwrap().source.as_deref(), Some("s"));
         let back = with_meta(&bare, "source", None).unwrap();
         assert_eq!(back, "---\nname: a\n---\nb");
+        let nested = "---\nname: a\nmetadata:\n  provenance:\n    source: x\n    author: y\n---\nb";
+        assert!(with_meta(nested, "source", Some("o/r")).unwrap().contains("    source: x\n"));
+        let commented = "---\nmetadata:\n    # note\n  source_tree: old\n---\nb";
+        assert!(!with_meta(commented, "source_tree", None).unwrap().contains("old"));
+        let replaced = with_meta(commented, "source_tree", Some("new")).unwrap();
+        assert_eq!(parse_frontmatter(&replaced).unwrap().source_tree.as_deref(), Some("new"));
+        let top = "---\nmetadata:\n  author: z\n# note\n  source: old\n---\nb";
+        assert_eq!(parse_frontmatter(&with_meta(top, "source", Some("new")).unwrap()).unwrap().source.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn app_meta_is_ignored_when_comparing() {
+        let up = "---\nname: a\nmetadata:\n  author: z\n---\nbody\n";
+        let ours = with_meta(up, "source", Some("o/r")).and_then(|c| with_meta(&c, "source_tree", Some("t"))).unwrap();
+        let ours = with_targets(&ours, &["x".into()]).unwrap();
+        assert_ne!(ours, up);
+        assert_eq!(without_app_meta(&ours), without_app_meta(up));
+        assert_ne!(without_app_meta(&ours.replace("body", "edited")), without_app_meta(up));
     }
 
     #[test]
