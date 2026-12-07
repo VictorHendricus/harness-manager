@@ -189,6 +189,51 @@ export async function installMockIfBrowser() {
       case "registry_attach":
         await delay(400);
         return { matches: (args as { name: string }).name.length % 2 === 0 };
+      case "stack_default_path":
+        return `~/Downloads/${String(a.name).trim().replace(/[^\w-]+/g, "-") || "skills"}.skillstack`;
+      case "stack_export": {
+        await delay(500);
+        if (String(a.path).includes("exists")) throw `${a.path} already exists; pick another name`;
+        return { path: String(a.path).replace(/^~/, "/home/mock"), bytes: 48213 };
+      }
+      case "stack_read": {
+        await delay(200);
+        const st = JSON.parse(a.content) as { format: string; name: string; note?: string; skills: { name: string; files: { path: string; data: string }[] }[] };
+        if (st.format !== "harness-manager/skill-stack") throw "not a skill stack file";
+        return {
+          name: st.name,
+          note: st.note ?? "",
+          skills: st.skills.map((k) => {
+            const md = new TextDecoder().decode(Uint8Array.from(atob(k.files.find((f) => f.path === "SKILL.md")?.data ?? ""), (c) => c.charCodeAt(0)));
+            // Same tree as an installed copy of that name, unless the file says otherwise.
+            const have = inventories.flatMap((i) => i.skills).find((x) => x.name === k.name);
+            return {
+              name: k.name,
+              description: /^description:\s*(.*)$/m.exec(md)?.[1] ?? null,
+              tree: md.includes("CHANGED") || !have ? `mock-${k.name}` : have.tree_sha,
+              files: k.files.map((f) => f.path),
+              bytes: k.files.reduce((n, f) => n + f.data.length * 0.75, 0),
+              content: md,
+              lints: [],
+            };
+          }),
+        };
+      }
+      case "stack_install": {
+        await delay(600);
+        const items = (args as { items: { skill: string; machine: string; location: string }[] }).items;
+        return items.map((i) => {
+          const inv = inventories.find((x) => x.machine === i.machine);
+          const template = inventories.flatMap((x) => x.skills)[0];
+          if (inv) {
+            inv.skills = inv.skills.filter((s) => !(s.name === i.skill && s.location === i.location));
+            inv.skills.push({ ...structuredClone(template), name: i.skill, location: i.location, tree_sha: `mock-${i.skill}` });
+          }
+          return { ...i, ok: true, message: "installed" };
+        });
+      }
+      case "stack_reveal":
+        return null;
       case "registry_import":
         await delay(700);
         return (args as { items: { name: string }[] }).items.map((i) => ({ name: i.name, ok: true, message: "added" }));

@@ -91,7 +91,7 @@ export function ShareStackDialog(props: { setup: Setup; rows: SkillRow[]; onClos
           <input className="text-input" autoFocus value={name} onChange={(e) => setName(e.target.value)} disabled={busy} />
           <div className="field-label">Note for the recipient (optional)</div>
           <textarea
-            className="text-area"
+            className="text-area short"
             rows={3}
             value={note}
             onChange={(e) => setNote(e.target.value)}
@@ -206,7 +206,7 @@ export function InstallStackDialog(props: { setup: Setup; scans: Record<string, 
             </button>
             {file && (
               <button className="primary" disabled={busy || plan.length === 0} onClick={install}>
-                {busy ? "Installing…" : `Install into ${plural(plan.length, "folder")}`}
+                {busy ? "Installing…" : "Install"}
               </button>
             )}
           </>

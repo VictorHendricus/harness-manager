@@ -21,7 +21,10 @@ Supported harnesses: **Claude Code**, **Codex**, **OpenCode**, **Antigravity** (
 - **Select several skills** (checkboxes in the matrix; shift-click selects a range): a bar at the bottom offers
   **Add to…**, which copies every selected skill into the folders you tick on any machine (copies already there are
   kept unless you choose to overwrite those that differ), and **Remove from…**, which deletes them from the folders
-  you tick. Ticking a machine's name ticks all its folders.
+  you tick. Ticking a machine's name ticks all its folders. **Share…** saves the selected skills into one
+  `.skillstack` file (see [Sharing skills](#sharing-skills-as-a-stack)).
+- **Install stack…** (button above the matrix, or from **Install skills…**): open a `.skillstack` file someone
+  sent you, review its skills and tick the folders to install them in.
 - **Delete** (trash icon in the skill detail): pick which copies to delete, on which machines. Each folder is
   backed up first; a copy that changed since the last scan is skipped.
 - **Instructions**: every global `CLAUDE.md` / `AGENTS.md` per machine, with a token estimate,
@@ -187,6 +190,20 @@ hm track <skill> <source>            # record where a repo skill comes from, e.g
 
 `hm upgrade` and `hm track` commit only when the repo's skills folder had no uncommitted changes before; otherwise they leave their change uncommitted next to yours.
 
+## Sharing skills as a stack
+
+Select some skills and press **Share…** to save them into one file, by default
+`~/Downloads/<name>.skillstack`. Send it any way you like: chat, mail, a USB stick. No GitHub or registry is
+involved. The file is JSON: a name, an optional note, and every file of each skill folder (base64, with the
+executable bit), except dotfiles. Check the skills for keys or private notes before you send them.
+
+The other person presses **Install stack…** and picks the file. The app checks it first: it refuses paths that
+leave the skill folder, hidden files, and skills without a `SKILL.md`, and caps the size at 64 MB. Then it lists
+the skills with their SKILL.md, whether each one is new or already installed, and the folders to install them
+into on any machine. Installing follows the same rules as every other write here. A copy that is already there
+is kept unless you choose to overwrite it, overwritten folders are backed up first, and a folder that changed
+since the last scan is skipped.
+
 ## Development
 
 ```sh
@@ -228,6 +245,7 @@ src-tauri/src/
   ops.rs                hash-checked writes, folder sync, file listing
   lib.rs                Tauri commands
   registry.rs           skills.sh search, staging fetch and import
+  stack.rs              .skillstack export, preview and install
   update.rs             release check and self-update
   bin/hm.rs             CLI companion
 ```
