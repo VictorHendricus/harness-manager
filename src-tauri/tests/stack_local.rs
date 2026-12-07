@@ -38,6 +38,8 @@ async fn export_preview_install() {
     let again = stack::export(&cfg, "My stack", "", std::slice::from_ref(&item), "~/my.skillstack").await;
     assert!(again.unwrap_err().to_string().contains("already exists"));
     let content = fs::read_to_string(home.join("my.skillstack")).unwrap();
+    let mode = fs::metadata(home.join("my.skillstack")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "the stack stays private until sent");
     assert!(!content.contains("not shared"), "dotfiles stay out");
 
     // Preview: the tree hash matches what the scan reports for the source.
@@ -64,6 +66,11 @@ async fn export_preview_install() {
 
     // An existing copy is replaced only with its current hash, and backed up.
     fs::write(home.join(".codex/skills/release-notes/SKILL.md"), "mine\n").unwrap();
+    // A read-only folder inside the old copy must not leave the skill half deleted.
+    let ro = home.join(".codex/skills/release-notes/assets");
+    fs::create_dir(&ro).unwrap();
+    fs::write(ro.join("a.txt"), "a\n").unwrap();
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
     let r = stack::install(&cfg, &content, &[into(None)]).await.unwrap();
     assert!(!r[0].ok, "{r:?}");
     assert_eq!(fs::read_to_string(home.join(".codex/skills/release-notes/SKILL.md")).unwrap(), "mine\n");
@@ -74,6 +81,9 @@ async fn export_preview_install() {
     assert!(r[0].ok && r[0].message.contains("backed up"), "{r:?}");
     let mode = fs::metadata(home.join(".codex/skills/release-notes")).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o750, "the folder keeps its permissions");
+    assert!(!home.join(".codex/skills/release-notes/assets").exists());
+    let left: Vec<_> = fs::read_dir(home.join(".codex/skills")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["release-notes"], "the old copy is cleaned up");
     assert!(fs::read_to_string(home.join(".codex/skills/release-notes/SKILL.md")).unwrap().contains("Do it."));
 
     // A tampered file is refused before anything is written.
@@ -125,5 +135,7 @@ async fn export_preview_install() {
     assert!(format!("{err:#}").contains("alias.md is a symlink"), "{err:#}");
     assert!(!home.join("links.skillstack").exists());
 
+    // Backups keep the read-only folder; make it removable.
+    std::process::Command::new("chmod").arg("-R").arg("u+w").arg(&home).status().unwrap();
     fs::remove_dir_all(&home).unwrap();
 }

@@ -25,6 +25,8 @@ const MAX_BYTES: usize = 64 << 20;
 /// Size limit for the stack file itself: base64 of `MAX_BYTES`, plus room for the JSON.
 pub const MAX_FILE_BYTES: usize = MAX_BYTES / 3 * 4 + (8 << 20);
 const MAX_FILES: usize = 5000;
+/// Folder depth inside a skill; bounds the work of checking names for case collisions.
+const MAX_DEPTH: usize = 32;
 /// SSH sessions in flight at once (sshd allows 10 per connection by default).
 const PARALLEL: usize = 4;
 
@@ -65,6 +67,9 @@ fn check_path(p: &str) -> Result<()> {
             .any(|part| part.is_empty() || part.starts_with('.'));
     if bad {
         bail!("invalid file path {p:?}");
+    }
+    if p.split('/').count() > MAX_DEPTH {
+        bail!("{p} is nested more than {MAX_DEPTH} folders deep");
     }
     Ok(())
 }
@@ -129,13 +134,18 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
     let (mut total, mut count, mut decoded) = (0, 0, 0);
     // Case-insensitive file systems (macOS, Windows) would fold two names into one: keep
     // the first spelling of every skill, folder and file name, compared without case.
-    let mut folded: HashMap<String, String> = HashMap::new();
-    let mut fold = |key: String, skill: &str, what: &str| -> Result<()> {
-        let prev = folded.entry(key.to_lowercase()).or_insert_with(|| key.clone());
-        if *prev != key {
-            bail!("{skill}: {what} differs from {prev} only in case");
+    // A tree of (parent node, lowercase name) -> (node, first spelling), so memory grows
+    // with the number of names, not with the length of every path prefix.
+    let mut folded: HashMap<(usize, String), (usize, String)> = HashMap::new();
+    let mut fold = |parent: usize, part: &str| -> std::result::Result<usize, String> {
+        let next = folded.len() + 1;
+        let (id, first) = folded
+            .entry((parent, part.to_lowercase()))
+            .or_insert_with(|| (next, part.to_string()));
+        if first != part {
+            return Err(first.clone());
         }
-        Ok(())
+        Ok(*id)
     };
     let mut out = Vec::new();
     for s in &stack.skills {
@@ -146,7 +156,8 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
         if !names.insert(s.name.as_str()) {
             bail!("skill {} appears twice", s.name);
         }
-        fold(s.name.clone(), &s.name, "the skill name")?;
+        let root = fold(0, &s.name)
+            .map_err(|prev| anyhow::anyhow!("skill {} differs from {prev} only in case", s.name))?;
         let mut paths = HashSet::new();
         let mut files = Vec::new();
         for f in &s.files {
@@ -154,10 +165,11 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
             if !paths.insert(f.path.as_str()) {
                 bail!("{}: {} appears twice", s.name, f.path);
             }
-            let mut prefix = String::new();
+            let mut node = root;
             for part in f.path.split('/') {
-                prefix = if prefix.is_empty() { part.to_string() } else { format!("{prefix}/{part}") };
-                fold(format!("{}/{prefix}", s.name), &s.name, &prefix)?;
+                node = fold(node, part).map_err(|prev| {
+                    anyhow::anyhow!("{}: {} differs from {prev} only in case", s.name, f.path)
+                })?;
             }
             // Check the size before decoding anything.
             total += f.data.len() / 4 * 3;
@@ -370,9 +382,12 @@ pub async fn export(
     // The receiver checks the same rules; refuse to write a file they would reject.
     decode(&json)?;
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // Private to the sender until they choose to send it: it may hold private files.
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&dest)
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => {
@@ -492,12 +507,20 @@ trap 'rm -rf "$tmp"; [ -n "$ok" ] || rm -rf "$d"' EXIT
 (cd "$tmp" && for e in *; do mv "./$e" "$d"/; done)
 ok=1
 "#,
-        // Recheck that the chosen folder still resolves to the same place and holds the
-        // same files, and keep its permissions (mktemp makes the folder private).
-        Some(_) => r#"[ "$(readlink -f "$l")" = "$r" ] || conflict changed
-[ "$(tree "$d")" = "$cur" ] || conflict changed
+        // Keep the folder's permissions (mktemp makes it private) and back it up. Then,
+        // after the backup, recheck where the chosen folder points, move the old folder
+        // aside in one rename and check it is still the copy that was backed up: an edit
+        // made meanwhile puts it back and is a conflict. The old folder is deleted only
+        // once the new one is in place, so a failed delete never leaves a broken skill.
+        Some(_) => r#"[ "$(tree "$d")" = "$cur" ] || conflict changed
 chmod "$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d")" "$tmp" 2>/dev/null || true
-backup "$d"; rm -rf "$d"; mv "$tmp" "$d"
+backup "$d"
+[ "$(readlink -f "$l")" = "$r" ] || conflict changed
+old=$(mktemp -d "$(dirname "$d")/.hm-old.XXXXXX")
+mv "$d" "$old/s"
+[ "$(tree "$old/s")" = "$cur" ] || { mv "$old/s" "$d"; rmdir "$old"; conflict changed; }
+mv "$tmp" "$d" || { mv "$old/s" "$d"; rmdir "$old"; exit 1; }
+rm -rf "$old" 2>/dev/null || { chmod -R u+w "$old"; rm -rf "$old"; } 2>/dev/null || true
 "#,
     };
     format!(
