@@ -71,6 +71,16 @@ export async function installMockIfBrowser() {
           return { ...t, ok: true, message: "created" };
         });
       }
+      case "sync_skill": {
+        await delay(300 + Math.random() * 400);
+        const { srcMachine, srcLocation, skill, dstMachine, dstLocation } = args as unknown as Record<string, string>;
+        const src = inventories.find((i) => i.machine === srcMachine)?.skills.find((s) => s.name === skill && s.location === srcLocation);
+        const dst = inventories.find((i) => i.machine === dstMachine);
+        if (!src || !dst) throw `no such skill: ${skill}`;
+        dst.skills = dst.skills.filter((s) => !(s.name === skill && s.location === dstLocation));
+        dst.skills.push({ ...structuredClone(src), location: dstLocation });
+        return { status: "ok", sha: src.tree_sha, backup: null };
+      }
       case "remove_skill": {
         await delay(300);
         const inv = inventories.find((i) => i.machine === a.machine);

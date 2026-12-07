@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { Setup } from "../api";
 import {
   type CellState,
@@ -16,6 +16,7 @@ import {
   skillRows,
   targetsText,
 } from "../model";
+import { BulkAddDialog, BulkRemoveDialog } from "./BulkSkills";
 import type { FleetCtx } from "./Fleet";
 
 export interface SkillSelection {
@@ -25,6 +26,7 @@ export interface SkillSelection {
 }
 
 type Filter = "all" | "attention" | "local";
+type Bulk = "add" | "remove";
 
 const MARK: Record<CellState, string> = { ok: "✓", edited: "≠", missing: "+", stray: "−", na: "", local: "", empty: "" };
 const CELL_TITLE: Record<CellState, string> = {
@@ -48,6 +50,9 @@ export function SkillsMatrix(props: {
   const { setup, scans } = props;
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState<Bulk | null>(null);
+  const lastClicked = useRef<string | null>(null);
 
   const cols = useMemo(() => columns(setup, scans), [setup, scans]);
   const all = useMemo(
@@ -67,6 +72,30 @@ export function SkillsMatrix(props: {
   const fleetRows = shown.filter((r) => r.row.repo);
   const localRows = shown.filter((r) => !r.row.repo);
   const hasFleet = !!setup.fleet;
+  /** Rows in the order they are drawn, for shift-click ranges and "select all". */
+  const visible = [...(hasFleet ? fleetRows : []), ...localRows].map((r) => r.row.name);
+  // Selected skills that still exist (a bulk delete can remove a skill entirely).
+  const picked = all.filter((r) => checked.has(r.row.name)).map((r) => r.row);
+  const hiddenPicked = picked.filter((r) => !visible.includes(r.name)).length;
+  const visibleOn = visible.filter((n) => checked.has(n)).length;
+
+  function toggle(name: string, shift: boolean) {
+    const next = new Set(checked);
+    const on = !next.has(name);
+    const from = lastClicked.current ? visible.indexOf(lastClicked.current) : -1;
+    const to = visible.indexOf(name);
+    const range = shift && from >= 0 && to >= 0 ? visible.slice(Math.min(from, to), Math.max(from, to) + 1) : [name];
+    range.forEach((n) => (on ? next.add(n) : next.delete(n)));
+    lastClicked.current = name;
+    setChecked(next);
+  }
+  function toggleVisible() {
+    const next = new Set(checked);
+    const on = visibleOn < visible.length;
+    visible.forEach((n) => (on ? next.add(n) : next.delete(n)));
+    setChecked(next);
+  }
+  const rowProps = { cols, firstOfMachine: (i: number) => firstOfMachine(i), checked, onCheck: toggle };
 
   const machineGroups: { machine: string; span: number }[] = [];
   for (const c of cols) {
@@ -78,7 +107,7 @@ export function SkillsMatrix(props: {
   const span = cols.length + 1;
 
   return (
-    <div className="matrix-wrap">
+    <div className={`matrix-wrap${picked.length ? " has-bulk" : ""}`}>
       <div className="toolbar">
         <input className="search" placeholder="Filter skills" value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="chips">
@@ -121,7 +150,21 @@ export function SkillsMatrix(props: {
               ))}
             </tr>
             <tr className="harness-row">
-              <th className="name-col">Skill</th>
+              <th className="name-col">
+                <label className="check head-check" title="Select every skill shown">
+                  <input
+                    type="checkbox"
+                    aria-label="Select every skill shown"
+                    checked={visible.length > 0 && visibleOn === visible.length}
+                    ref={(el) => {
+                      if (el) el.indeterminate = visibleOn > 0 && visibleOn < visible.length;
+                    }}
+                    disabled={visible.length === 0}
+                    onChange={toggleVisible}
+                  />
+                  Skill
+                </label>
+              </th>
               {cols.map((c, i) => (
                 <th
                   key={c.machine + c.harness.id}
@@ -141,7 +184,7 @@ export function SkillsMatrix(props: {
                 </td>
               </tr>
               {fleetRows.map((r) => (
-                <Row key={r.row.name} {...r} cols={cols} firstOfMachine={firstOfMachine} {...props} />
+                <Row key={r.row.name} {...r} {...rowProps} {...props} />
               ))}
             </tbody>
           )}
@@ -155,7 +198,7 @@ export function SkillsMatrix(props: {
                 </tr>
               )}
               {localRows.map((r) => (
-                <Row key={r.row.name} {...r} cols={cols} firstOfMachine={firstOfMachine} {...props} />
+                <Row key={r.row.name} {...r} {...rowProps} {...props} />
               ))}
             </tbody>
           )}
@@ -184,6 +227,25 @@ export function SkillsMatrix(props: {
           </span>
         </div>
       </div>
+      {picked.length > 0 && (
+        <div className="bulk-bar" role="toolbar" aria-label="Selected skills">
+          <span className="bulk-count">
+            <b>{picked.length}</b> selected
+            {hiddenPicked > 0 && <span className="muted small"> ({hiddenPicked} hidden by the filter)</span>}
+          </span>
+          <button className="primary" onClick={() => setBulk("add")} title="Copy the selected skills to folders on any machine">
+            Add to…
+          </button>
+          <button onClick={() => setBulk("remove")} title="Delete the selected skills from chosen folders">
+            Remove from…
+          </button>
+          <button className="ghost" onClick={() => setChecked(new Set())}>
+            Clear
+          </button>
+        </div>
+      )}
+      {bulk === "add" && <BulkAddDialog setup={setup} scans={scans} rows={picked} fleet={props.fleet} onClose={() => setBulk(null)} />}
+      {bulk === "remove" && <BulkRemoveDialog setup={setup} rows={picked} fleet={props.fleet} onClose={() => setBulk(null)} />}
     </div>
   );
 }
@@ -197,16 +259,27 @@ function Row(props: {
   selected: SkillSelection | null;
   onSelect: (s: SkillSelection) => void;
   fleet: FleetCtx;
+  checked: Set<string>;
+  onCheck: (name: string, shift: boolean) => void;
 }) {
   const { row, sum, cols, selected, setup } = props;
   const isSel = selected?.name === row.name;
+  const isChecked = props.checked.has(row.name);
   const machines = [...new Set(row.copies.filter((c) => c.copy.location !== FLEET).map((c) => c.machine))];
   const home = row.repo ?? row.copies.find((c) => c.copy.location !== FLEET) ?? row.copies[0];
   const single = row.targets?.length === 1 ? setup.machines.find((m) => m.id === row.targets![0].toLowerCase() || m.label.toLowerCase() === row.targets![0].toLowerCase()) : undefined;
 
   return (
-    <tr className={`skill-row r-${sum.status}${isSel ? " selected" : ""}`}>
+    <tr className={`skill-row r-${sum.status}${isSel ? " selected" : ""}${isChecked ? " checked" : ""}`}>
       <th className="name-col">
+        <input
+          type="checkbox"
+          className="row-check"
+          aria-label={`Select ${row.name}`}
+          checked={isChecked}
+          onChange={() => {}}
+          onClick={(e) => props.onCheck(row.name, e.shiftKey)}
+        />
         <button
           className="skill-name"
           title={row.description ?? ""}

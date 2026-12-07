@@ -15,7 +15,7 @@ What the agent should do, step by step:
 2.
 `;
 
-interface Option {
+export interface Option {
   machine: string;
   location: string;
   label: string;
@@ -24,7 +24,7 @@ interface Option {
 }
 
 /** Folders a new skill can go in: those an installed harness reads, plus the fleet repo. */
-function optionsFor(setup: Setup, scans: Record<string, ScanState>): { machine: string; opts: Option[] }[] {
+export function optionsFor(setup: Setup, scans: Record<string, ScanState>): { machine: string; opts: Option[] }[] {
   const groups: { machine: string; opts: Option[] }[] = [];
   for (const m of setup.machines) {
     const inv = inventoryOf(scans[m.id]);
