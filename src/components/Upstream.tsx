@@ -89,6 +89,7 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
 
   const chosen = useMemo(() => results?.filter((o) => picked.has(o.name) && o.status === "update") ?? [], [results, picked]);
   const updates = results?.filter((o) => o.status === "update").length ?? 0;
+  const unchecked = results?.filter((o) => o.status === "error" || o.status === "missing").length ?? 0;
   const sources = new Set(results?.map((o) => sourceRepo(o.source))).size;
   const defaultMessage = chosen.length ? `Update ${chosen.length <= 3 ? chosen.map((o) => o.name).join(", ") : `${chosen.length} skills`} from upstream` : "";
   const msg = message || defaultMessage;
@@ -99,6 +100,7 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
     setErr(null);
     try {
       const failed: string[] = [];
+      const done = new Set<string>();
       for (const o of chosen) {
         const res = await api.registryImport({
           id: o.staging!,
@@ -106,12 +108,17 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
           items: [{ name: o.name, expected_tree: o.repo_tree }],
           targets: o.targets,
         });
-        failed.push(...res.filter((r) => !r.ok).map((r) => `${r.name}: ${r.message}`));
+        for (const r of res) {
+          if (r.ok) done.add(r.name);
+          else failed.push(`${r.name}: ${r.message}`);
+        }
       }
       await ctx.rescan(ctx.setup.fleet!.machine);
       await ctx.refresh();
       if (failed.length) {
-        setErr(failed.join("; "));
+        // The ones that went through are in the repo now: don't offer them again.
+        setResults((rs) => rs?.map((o) => (done.has(o.name) ? { ...o, status: "current" as const } : o)) ?? null);
+        setErr(`${failed.join("; ")}${done.size ? `. Updated ${[...done].join(", ")}; commit it with Commit….` : ""}`);
         return;
       }
       if (!commit) {
@@ -179,7 +186,14 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
           <div className="reg-head">
             <span className="muted small">
               {results.length} tracked skill{results.length === 1 ? "" : "s"} from {sources} source{sources === 1 ? "" : "s"} ·{" "}
-              <b>{updates ? `${updates} update${updates === 1 ? "" : "s"} available` : "everything is up to date"}</b>
+              <b>
+                {updates
+                  ? `${updates} update${updates === 1 ? "" : "s"} available`
+                  : unchecked
+                    ? "no updates found"
+                    : "everything is up to date"}
+              </b>
+              {unchecked > 0 && <span className="reg-st error"> · {unchecked} could not be checked</span>}
             </span>
             <div className="sp" />
             <button className="link" disabled={busy !== null} onClick={() => void check()}>
@@ -339,15 +353,6 @@ export function TrackDialog(props: { ctx: FleetCtx; name: string; onClose: () =>
           <div className="sp" />
           {ready && (
             <>
-              {!matches && (
-                <button
-                  disabled={busy !== null}
-                  onClick={() => ctx.open({ kind: "registry", source: fetched!.source, only: name })}
-                  title="Replace the repo copy with the upstream version now"
-                >
-                  Replace with upstream…
-                </button>
-              )}
               <button disabled={busy !== null} onClick={() => track(false)}>
                 {busy === "save" ? "Saving…" : "Save to repo only"}
               </button>

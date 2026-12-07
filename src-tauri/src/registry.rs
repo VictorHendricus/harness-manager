@@ -438,6 +438,11 @@ pub async fn attach(cfg: &Config, name: &str, source: &str, id: &str, write: boo
     check_staging_id(id)?;
     ops::check_skill_name(name)?;
     let f = info(cfg)?;
+    // The repo SKILL.md is compared and written from this one read, so an edit made
+    // after it makes the guarded write conflict instead of being stamped as upstream.
+    let (current, sha) = ops::read_skill_md(cfg, &f.machine, FLEET, name)
+        .await
+        .with_context(|| format!("{name} is not in the fleet repo"))?;
     let script = format!(
         r#"{PRELUDE}
 set -e
@@ -450,7 +455,7 @@ d="$H"/{repo}/{name}
 [ -f "$d/SKILL.md" ] || {{ echo {name}" is not in the fleet repo" >&2; exit 1; }}
 # Everything but SKILL.md by hash; the SKILL.md files themselves are compared without our metadata.
 rest() {{ (cd "$1" && find . -type f ! -path '*/.*' ! -path ./SKILL.md -exec $SHA {{}} + | LC_ALL=C sort -k2 | sha); }}
-printf 'T\t%s\t%s\t%s\t%s\t%s\n' "$(tree "$s")" "$(rest "$s")" "$(rest "$d")" "$(b64 < "$s/SKILL.md")" "$(b64 < "$d/SKILL.md")"
+printf 'T\t%s\t%s\t%s\t%s\n' "$(tree "$s")" "$(rest "$s")" "$(rest "$d")" "$(b64 < "$s/SKILL.md")"
 "#,
         id = sq(id),
         name = sq(name),
@@ -464,21 +469,29 @@ printf 'T\t%s\t%s\t%s\t%s\t%s\n' "$(tree "$s")" "$(rest "$s")" "$(rest "$d")" "$
         },
     };
     let fields: Vec<&str> = out.lines().find_map(|l| l.strip_prefix("T\t")).unwrap_or_default().split('\t').collect();
-    let [up, up_rest, cur_rest, up_md, cur_md] = fields.as_slice() else {
+    let [up, up_rest, cur_rest, up_md] = fields.as_slice() else {
         bail!("could not compare with the source");
     };
-    let md = |b: &str| {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(b).unwrap_or_default();
-        skill::without_app_meta(&String::from_utf8_lossy(&bytes))
-    };
-    let matches = up_rest == cur_rest && md(up_md) == md(cur_md);
+    let up_md = base64::engine::general_purpose::STANDARD.decode(up_md).unwrap_or_default();
+    let matches = up_rest == cur_rest
+        && skill::without_app_meta(&String::from_utf8_lossy(&up_md)) == skill::without_app_meta(&current);
     let up = *up;
     if !write {
         return Ok(Attached { matches });
     }
-    let (current, sha) = ops::read_skill_md(cfg, &f.machine, FLEET, name).await?;
     let mut next = skill::with_meta(&current, "source", Some(source.trim())).context("SKILL.md has no frontmatter")?;
     next = skill::with_meta(&next, "source_tree", matches.then_some(up)).context("SKILL.md has no frontmatter")?;
+    // The line-based rewrite only understands a block `metadata:` mapping; refuse
+    // anything else (e.g. inline `metadata: {..}`) rather than write a broken file.
+    let (before, after) = (skill::parse_frontmatter(&current), skill::parse_frontmatter(&next));
+    let readable = after.as_ref().is_some_and(|a| {
+        a.error.is_none()
+            && a.source.as_deref() == Some(source.trim())
+            && a.machines == before.as_ref().and_then(|b| b.machines.clone())
+    });
+    if !readable {
+        bail!("cannot record the source: write `metadata:` in {name}/SKILL.md as an indented block, then try again");
+    }
     if next != current
         && let WriteOutcome::Conflict { .. } = ops::write_skill_md(cfg, &f.machine, FLEET, name, &next, Some(&sha)).await?
     {
