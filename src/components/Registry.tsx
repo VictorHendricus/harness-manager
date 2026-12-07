@@ -32,7 +32,7 @@ function statusOf(ctx: FleetCtx, source: string, c: RegistryCandidate): Status {
 
 const looksLikeSource = (q: string) => /^[\w.-]+\/[\w.-]+/.test(q.trim()) || /^https?:\/\//.test(q.trim());
 
-export const stripFrontmatter = (s: string) => s.replace(/^---\n[\s\S]*?\n---\n?/, "");
+const stripFrontmatter = (s: string) => s.replace(/^---\n[\s\S]*?\n---\n?/, "");
 
 export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: string; onClose: () => void }) {
   const { ctx } = props;

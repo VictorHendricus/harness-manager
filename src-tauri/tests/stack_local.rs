@@ -78,5 +78,39 @@ async fn export_preview_install() {
     assert!(stack::install(&cfg, &evil, &[into(None)]).await.is_err());
     assert!(!home.join(".codex/evil.sh").exists());
 
+    // A file name that differs only in case is refused (it would collide on macOS).
+    let folded = content.replace("\"scripts/run me.sh\"", "\"skill.md\"");
+    assert!(stack::preview(&folded).unwrap_err().to_string().contains("only in case"));
+
+    // A dangling symlink where a new skill would go is a conflict: nothing is written
+    // where it points.
+    let link = home.join(".claude/skills/new-one");
+    std::os::unix::fs::symlink(home.join("elsewhere/new-one"), &link).unwrap();
+    let renamed = content.replace("\"release-notes\"", "\"new-one\"").replace("name: release-notes", "name: new-one");
+    let r = stack::install(&cfg, &renamed, &[InstallItem { skill: "new-one".into(), machine: "local".into(), location: "claude-skills".into(), expected_tree: None }]).await.unwrap();
+    assert!(!r[0].ok, "{r:?}");
+    assert!(!home.join("elsewhere").exists());
+    fs::remove_file(&link).unwrap();
+
+    // Overwriting through a symlinked skill replaces the target and keeps the link.
+    let target = home.join("shared/release-notes");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::rename(home.join(".codex/skills/release-notes"), &target).unwrap();
+    fs::write(target.join("SKILL.md"), "old\n").unwrap();
+    std::os::unix::fs::symlink(&target, home.join(".codex/skills/release-notes")).unwrap();
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let cur = inv.skills.iter().find(|s| s.name == "release-notes" && s.location == "codex-skills").unwrap();
+    let r = stack::install(&cfg, &content, &[into(Some(&cur.tree_sha))]).await.unwrap();
+    assert!(r[0].ok, "{r:?}");
+    assert!(fs::symlink_metadata(home.join(".codex/skills/release-notes")).unwrap().file_type().is_symlink());
+    assert!(fs::read_to_string(target.join("SKILL.md")).unwrap().contains("Do it."));
+    assert!(fs::read_dir(home.join("shared")).unwrap().count() == 1, "no temp folder left behind");
+
+    // A skill with a symlink inside cannot be exported (the link would be lost).
+    std::os::unix::fs::symlink("SKILL.md", skill.join("alias.md")).unwrap();
+    let err = stack::export(&cfg, "x", "", std::slice::from_ref(&item), "~/links.skillstack").await.unwrap_err();
+    assert!(format!("{err:#}").contains("alias.md is a symlink"), "{err:#}");
+    assert!(!home.join("links.skillstack").exists());
+
     fs::remove_dir_all(&home).unwrap();
 }

@@ -576,3 +576,4 @@ button.link-btn:hover { color: var(--text); }
 .stack-files summary { cursor: pointer; }
 .stack-files ul { margin: 4px 0 0; padding-left: 18px; }
 .text-area.short { min-height: 64px; font-family: inherit; }
+.stack-md { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; line-height: 1.5; }

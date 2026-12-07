@@ -20,8 +20,10 @@ use std::path::PathBuf;
 pub const FORMAT: &str = "harness-manager/skill-stack";
 pub const VERSION: u32 = 1;
 pub const EXTENSION: &str = "skillstack";
-/// Decoded size limit for a whole stack.
+/// Decoded size limit for a whole stack (and for each skill).
 const MAX_BYTES: usize = 64 << 20;
+/// Size limit for the stack file itself: base64 of `MAX_BYTES`, plus room for the JSON.
+pub const MAX_FILE_BYTES: usize = MAX_BYTES / 3 * 4 + (8 << 20);
 const MAX_FILES: usize = 5000;
 /// SSH sessions in flight at once (sshd allows 10 per connection by default).
 const PARALLEL: usize = 4;
@@ -106,6 +108,9 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Parse and check a stack file. Nothing in it is trusted until this passes.
 pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
+    if content.len() > MAX_FILE_BYTES {
+        bail!("the stack is too large");
+    }
     let stack: Stack = serde_json::from_str(content).context("not a skill stack file")?;
     if stack.format != FORMAT {
         bail!("not a skill stack file");
@@ -122,6 +127,8 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut names = HashSet::new();
     let (mut total, mut count) = (0, 0);
+    // Case-insensitive file systems (macOS, Windows) would fold two paths into one file.
+    let mut folded = HashSet::new();
     let mut out = Vec::new();
     for s in &stack.skills {
         ops::check_skill_name(&s.name)?;
@@ -138,14 +145,18 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
             if !paths.insert(f.path.as_str()) {
                 bail!("{}: {} appears twice", s.name, f.path);
             }
+            if !folded.insert((s.name.as_str(), f.path.to_lowercase())) {
+                bail!("{}: {} differs from another file only in case", s.name, f.path);
+            }
+            // Check the size before decoding anything.
+            total += f.data.len() / 4 * 3;
+            count += 1;
+            if total > MAX_BYTES + 3 * MAX_FILES || count > MAX_FILES {
+                bail!("the stack is too large");
+            }
             let data = b64
                 .decode(&f.data)
                 .with_context(|| format!("{}: {} is not valid base64", s.name, f.path))?;
-            total += data.len();
-            count += 1;
-            if total > MAX_BYTES || count > MAX_FILES {
-                bail!("the stack is too large");
-            }
             files.push((f.path.clone(), f.exec, data));
         }
         // A path cannot be both a file and a folder.
@@ -160,6 +171,9 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
                 }
                 prefix.push_str(part);
             }
+        }
+        if files.iter().map(|(_, _, d)| d.len()).sum::<usize>() > MAX_BYTES {
+            bail!("the stack is too large");
         }
         if !paths.contains("SKILL.md") {
             bail!("{} has no SKILL.md", s.name);
@@ -246,13 +260,26 @@ set -e
 d="$H"/{rel}/{name}
 [ -f "$d/SKILL.md" ] || {{ echo "no such skill: $d" >&2; exit 1; }}
 cd "$d"
-find . -type f ! -path '*/.*' | LC_ALL=C sort | while IFS= read -r f; do
+fail() {{ echo "$1" >&2; exit 1; }}
+links=$(find . -type l ! -path '*/.*') || fail "cannot list $d"
+[ -z "$links" ] || fail "$(printf '%s' "$links" | head -n 1 | cut -c3-) is a symlink; a stack cannot carry links, so copy the file into the skill instead"
+files=$(find . -type f ! -path '*/.*') || fail "cannot list $d"
+total=0; count=0
+printf '%s\n' "$files" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  count=$((count + 1)); [ "$count" -le {max_files} ] || fail "more than {max_files} files"
+  n=$(sz "$f") || fail "cannot read $f"
+  total=$((total + n)); [ "$total" -le {max_bytes} ] || fail "larger than {max_mb} MB"
+  data=$(base64 < "$f") || fail "cannot read $f"
   x=0; [ -x "$f" ] && x=1
-  printf '%s\t%s\t%s\n' "$f" "$x" "$(b64 < "$f")"
+  printf '%s\t%s\t%s\t%s\n' "$f" "$x" "$n" "$(printf '%s' "$data" | tr -d '\n')"
 done
 "#,
         rel = sq(&loc.home_rel),
         name = sq(&item.skill),
+        max_files = MAX_FILES,
+        max_bytes = MAX_BYTES,
+        max_mb = MAX_BYTES >> 20,
     );
     let out = host
         .run(&script, TIMEOUT)
@@ -262,17 +289,17 @@ done
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut files = Vec::new();
     for line in text.lines() {
-        let mut it = line.splitn(3, '\t');
-        let (Some(p), Some(x), Some(data)) = (it.next(), it.next(), it.next()) else {
+        let mut it = line.splitn(4, '\t');
+        let (Some(p), Some(x), Some(n), Some(data)) = (it.next(), it.next(), it.next(), it.next()) else {
             bail!("{}: a file name has a tab or newline in it", item.skill);
         };
         let p = p.strip_prefix("./").unwrap_or(p);
         check_path(p).with_context(|| format!("in skill {}", item.skill))?;
-        files.push((
-            p.to_string(),
-            x == "1",
-            b64.decode(data).context("decoding file")?,
-        ));
+        let data = b64.decode(data).context("decoding file")?;
+        if n.parse::<usize>().ok() != Some(data.len()) {
+            bail!("{}: {p} changed or could not be read completely", item.skill);
+        }
+        files.push((p.to_string(), x == "1", data));
     }
     Ok(Decoded {
         name: item.skill.clone(),
@@ -413,6 +440,9 @@ pub struct InstallResult {
     pub message: String,
 }
 
+/// Stage the files in a fresh temp folder, check them against the stack, then check the
+/// destination and swap the folder in. A new install claims the name with `mkdir`, so it
+/// never lands inside or on top of something that appeared meanwhile (or a dangling link).
 fn install_script(rel: &str, d: &Decoded, expected: Option<&str>) -> String {
     let mut files = String::new();
     for (p, exec, data) in &d.files {
@@ -425,24 +455,37 @@ fn install_script(rel: &str, d: &Decoded, expected: Option<&str>) -> String {
             files.push_str(&format!("chmod +x {f}\n"));
         }
     }
+    let check = match expected {
+        // Anything already there, even a dangling symlink, is a conflict for a new install.
+        None => "if [ -e \"$d\" ] || [ -L \"$d\" ]; then conflict exists; fi\n".to_string(),
+        Some(exp) => format!(
+            "[ -L \"$d\" ] && d=$(readlink -f \"$d\")\ncur=\"\"; [ -d \"$d\" ] && cur=$(tree \"$d\")\n[ \"$cur\" = {} ] || conflict \"$cur\"\n",
+            sq(exp)
+        ),
+    };
+    let publish = match expected {
+        None => r#"mkdir "$d" 2>/dev/null || conflict exists
+(cd "$tmp" && for e in *; do mv "$e" "$d"/; done)
+"#,
+        Some(_) => r#"[ "$(tree "$d")" = "$cur" ] || conflict changed
+backup "$d"; rm -rf "$d"; mv "$tmp" "$d"
+"#,
+    };
     format!(
         r#"{PRELUDE}{BACKUP_FN}
 set -e
+set -C
+conflict() {{ echo "CONFLICT $1" >&2; exit {CONFLICT_EXIT}; }}
 d="$H"/{rel}/{name}
-[ -L "$d" ] && d=$(readlink -f "$d")
-exp={exp}
-cur=""; [ -d "$d" ] && cur=$(tree "$d")
-if [ "$cur" != "$exp" ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
-mkdir -p "$(dirname "$d")"
-tmp="$d.hm-tmp.$$"
-rm -rf "$tmp"; mkdir -p "$tmp"
-{files}if [ -d "$d" ]; then backup "$d"; rm -rf "$d"; fi
-mv "$tmp" "$d"
-printf 'OK\t%s\n' "$(tree "$d")"
+{check}mkdir -p "$(dirname "$d")"
+tmp=$(mktemp -d "$(dirname "$d")/.hm-stack.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+{files}[ "$(tree "$tmp")" = {want} ] || {{ echo "the staged files do not match the stack" >&2; exit 1; }}
+{publish}printf 'OK\t%s\n' "$(tree "$d")"
 "#,
         rel = sq(rel),
         name = sq(&d.name),
-        exp = sq(expected.unwrap_or("")),
+        want = sq(&d.tree()),
     )
 }
 

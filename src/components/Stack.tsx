@@ -3,8 +3,9 @@ import { type Setup, type StackPreview, api } from "../api";
 import { type ScanState, type SkillRow, skillRows } from "../model";
 import { FolderPicker, Outcomes, type Outcome, SkillList, plural, settle, sourceOf, useAddPlan, useBatch } from "./BulkSkills";
 import { type FleetCtx, Modal } from "./Fleet";
-import { Markdown } from "./Markdown";
-import { stripFrontmatter } from "./Registry";
+
+/** Matches the backend's limit on the file (64 MB of skills, base64, plus the JSON). */
+const MAX_FILE = Math.floor((64 << 20) / 3) * 4 + (8 << 20);
 
 const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
@@ -143,6 +144,7 @@ export function InstallStackDialog(props: { setup: Setup; scans: Record<string, 
     setReading(true);
     setErr(null);
     try {
+      if (f.size > MAX_FILE) throw `it is ${size(f.size)}; a stack holds at most 64 MB of skills`;
       const content = await f.text();
       const stack = await api.stackRead(content);
       setFile({ content, stack });
@@ -292,7 +294,8 @@ export function InstallStackDialog(props: { setup: Setup; scans: Record<string, 
                       ))}
                     </ul>
                   </details>
-                  <Markdown source={stripFrontmatter(preview.content)} />
+                  {/* Plain text: the file is untrusted, and this is exactly what agents will read. */}
+                  <pre className="stack-md">{preview.content}</pre>
                 </>
               )}
             </div>

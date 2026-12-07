@@ -195,11 +195,12 @@ hm track <skill> <source>            # record where a repo skill comes from, e.g
 Select some skills and press **Share…** to save them into one file, by default
 `~/Downloads/<name>.skillstack`. Send it any way you like: chat, mail, a USB stick. No GitHub or registry is
 involved. The file is JSON: a name, an optional note, and every file of each skill folder (base64, with the
-executable bit), except dotfiles. Check the skills for keys or private notes before you send them.
+executable bit), except dotfiles. A skill that contains a symlink cannot be shared, because the link would be
+lost; copy the file into the skill first. Check the skills for keys or private notes before you send them.
 
 The other person presses **Install stack…** and picks the file. The app checks it first: it refuses paths that
-leave the skill folder, hidden files, and skills without a `SKILL.md`, and caps the size at 64 MB. Then it lists
-the skills with their SKILL.md, whether each one is new or already installed, and the folders to install them
+leave the skill folder, hidden files, file names that differ only in case, and skills without a `SKILL.md`, and
+caps the size at 64 MB. Then it lists the skills with their SKILL.md as plain text, whether each one is new or already installed, and the folders to install them
 into on any machine. Installing follows the same rules as every other write here. A copy that is already there
 is kept unless you choose to overwrite it, overwritten folders are backed up first, and a folder that changed
 since the last scan is skipped.
