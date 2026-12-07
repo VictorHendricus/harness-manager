@@ -254,7 +254,7 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
     }),
   }));
 
-  const plan = folders.flatMap((g) =>
+  const all = folders.flatMap((g) =>
     g.folders
       .filter((f) => picked.has(copyKey(f.machine, f.location)))
       .flatMap((f) =>
@@ -263,11 +263,24 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
           .map((s) => ({ machine: f.machine, location: f.location, src: s.src, existing: s.existing, skill: s.row.name })),
       ),
   );
+  // Two folders can hold the same physical skill (a symlink); write it once and
+  // report the result for both.
+  const physical = (p: (typeof all)[number]) =>
+    p.existing ? `${p.machine}\u0000${p.existing.copy.real_dir ?? p.existing.copy.dir}` : null;
+  const firstOf = new Map<string, (typeof all)[number]>();
+  for (const p of all) {
+    const k = physical(p);
+    if (k && !firstOf.has(k)) firstOf.set(k, p);
+  }
+  const plan = all.filter((p) => {
+    const k = physical(p);
+    return !k || firstOf.get(k) === p;
+  });
 
   async function run() {
     let done = 0;
     setProgress(`0/${plan.length}`);
-    const results = await perMachine(plan, async (p): Promise<Outcome> => {
+    const written = await perMachine(plan, async (p): Promise<Outcome> => {
       const base = { skill: p.skill, machine: p.machine, location: p.location };
       try {
         const r = await api.syncSkill({
@@ -286,6 +299,11 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
       } finally {
         setProgress(`${++done}/${plan.length}`);
       }
+    });
+    const results = all.map((p) => {
+      const lead = firstOf.get(physical(p) ?? "") ?? p;
+      const r = written[plan.indexOf(lead)];
+      return lead === p ? r : { ...r, location: p.location, message: r.ok ? "same folder, done" : r.message };
     });
     const commit = await settle(props.fleet, results, `Add ${rows.map((r) => r.name).join(", ")}`);
     finish(results, commit);

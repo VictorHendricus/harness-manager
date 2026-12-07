@@ -394,6 +394,7 @@ button.link:hover { text-decoration: underline; }
   background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow);
   width: min(560px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden;
 }
+.modal:focus { outline: none; }
 .modal.wide { width: min(860px, 100%); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 6px 20px; }
 .modal-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
