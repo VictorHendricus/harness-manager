@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub const FORMAT: &str = "harness-manager/skill-stack";
@@ -126,9 +126,17 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
     }
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut names = HashSet::new();
-    let (mut total, mut count) = (0, 0);
-    // Case-insensitive file systems (macOS, Windows) would fold two paths into one file.
-    let mut folded = HashSet::new();
+    let (mut total, mut count, mut decoded) = (0, 0, 0);
+    // Case-insensitive file systems (macOS, Windows) would fold two names into one: keep
+    // the first spelling of every skill, folder and file name, compared without case.
+    let mut folded: HashMap<String, String> = HashMap::new();
+    let mut fold = |key: String, skill: &str, what: &str| -> Result<()> {
+        let prev = folded.entry(key.to_lowercase()).or_insert_with(|| key.clone());
+        if *prev != key {
+            bail!("{skill}: {what} differs from {prev} only in case");
+        }
+        Ok(())
+    };
     let mut out = Vec::new();
     for s in &stack.skills {
         ops::check_skill_name(&s.name)?;
@@ -138,6 +146,7 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
         if !names.insert(s.name.as_str()) {
             bail!("skill {} appears twice", s.name);
         }
+        fold(s.name.clone(), &s.name, "the skill name")?;
         let mut paths = HashSet::new();
         let mut files = Vec::new();
         for f in &s.files {
@@ -145,8 +154,10 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
             if !paths.insert(f.path.as_str()) {
                 bail!("{}: {} appears twice", s.name, f.path);
             }
-            if !folded.insert((s.name.as_str(), f.path.to_lowercase())) {
-                bail!("{}: {} differs from another file only in case", s.name, f.path);
+            let mut prefix = String::new();
+            for part in f.path.split('/') {
+                prefix = if prefix.is_empty() { part.to_string() } else { format!("{prefix}/{part}") };
+                fold(format!("{}/{prefix}", s.name), &s.name, &prefix)?;
             }
             // Check the size before decoding anything.
             total += f.data.len() / 4 * 3;
@@ -157,6 +168,10 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
             let data = b64
                 .decode(&f.data)
                 .with_context(|| format!("{}: {} is not valid base64", s.name, f.path))?;
+            decoded += data.len();
+            if decoded > MAX_BYTES {
+                bail!("the stack is too large");
+            }
             files.push((f.path.clone(), f.exec, data));
         }
         // A path cannot be both a file and a folder.
@@ -171,9 +186,6 @@ pub fn decode(content: &str) -> Result<(Stack, Vec<Decoded>)> {
                 }
                 prefix.push_str(part);
             }
-        }
-        if files.iter().map(|(_, _, d)| d.len()).sum::<usize>() > MAX_BYTES {
-            bail!("the stack is too large");
         }
         if !paths.contains("SKILL.md") {
             bail!("{} has no SKILL.md", s.name);
@@ -285,7 +297,8 @@ done
         .run(&script, TIMEOUT)
         .await
         .with_context(|| format!("reading {}", item.skill))?;
-    let text = String::from_utf8_lossy(&out);
+    let text = String::from_utf8(out)
+        .map_err(|_| anyhow::anyhow!("{}: a file name is not valid UTF-8; rename it to share the skill", item.skill))?;
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut files = Vec::new();
     for line in text.lines() {
@@ -322,10 +335,13 @@ pub async fn export(
         bail!("choose at least one skill");
     }
     let dest = expand(path)?;
-    let mut packed = Vec::new();
+    let mut packed: Vec<Decoded> = Vec::new();
     for chunk in items.chunks(PARALLEL) {
         for d in futures::future::join_all(chunk.iter().map(|i| pack(cfg, i))).await {
             packed.push(d?);
+        }
+        if packed.iter().map(Decoded::bytes).sum::<usize>() > MAX_BYTES {
+            bail!("these skills are larger than {} MB together; share fewer at a time", MAX_BYTES >> 20);
         }
     }
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -368,7 +384,12 @@ pub async fn export(
             ),
             _ => anyhow::Error::new(e).context(format!("writing {}", dest.display())),
         })?;
-    f.write_all(json.as_bytes())?;
+    // The file is ours (create_new), so a failed write removes it rather than leave half a stack.
+    if let Err(e) = f.write_all(json.as_bytes()).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(&dest);
+        return Err(anyhow::Error::new(e).context(format!("writing {}", dest.display())));
+    }
     Ok(Exported {
         path: dest.display().to_string(),
         bytes: json.len() as u64,
@@ -459,15 +480,23 @@ fn install_script(rel: &str, d: &Decoded, expected: Option<&str>) -> String {
         // Anything already there, even a dangling symlink, is a conflict for a new install.
         None => "if [ -e \"$d\" ] || [ -L \"$d\" ]; then conflict exists; fi\n".to_string(),
         Some(exp) => format!(
-            "[ -L \"$d\" ] && d=$(readlink -f \"$d\")\ncur=\"\"; [ -d \"$d\" ] && cur=$(tree \"$d\")\n[ \"$cur\" = {} ] || conflict \"$cur\"\n",
+            "r=$(readlink -f \"$d\")\n[ -L \"$d\" ] && d=\"$r\"\ncur=\"\"; [ -d \"$d\" ] && cur=$(tree \"$d\")\n[ \"$cur\" = {} ] || conflict \"$cur\"\n",
             sq(exp)
         ),
     };
     let publish = match expected {
+        // The folder is ours once mkdir succeeds; if filling it fails, remove it so a retry
+        // does not see a half-installed skill as a conflict.
         None => r#"mkdir "$d" 2>/dev/null || conflict exists
-(cd "$tmp" && for e in *; do mv "$e" "$d"/; done)
+trap 'rm -rf "$tmp"; [ -n "$ok" ] || rm -rf "$d"' EXIT
+(cd "$tmp" && for e in *; do mv "./$e" "$d"/; done)
+ok=1
 "#,
-        Some(_) => r#"[ "$(tree "$d")" = "$cur" ] || conflict changed
+        // Recheck that the chosen folder still resolves to the same place and holds the
+        // same files, and keep its permissions (mktemp makes the folder private).
+        Some(_) => r#"[ "$(readlink -f "$l")" = "$r" ] || conflict changed
+[ "$(tree "$d")" = "$cur" ] || conflict changed
+chmod "$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d")" "$tmp" 2>/dev/null || true
 backup "$d"; rm -rf "$d"; mv "$tmp" "$d"
 "#,
     };
@@ -476,7 +505,7 @@ backup "$d"; rm -rf "$d"; mv "$tmp" "$d"
 set -e
 set -C
 conflict() {{ echo "CONFLICT $1" >&2; exit {CONFLICT_EXIT}; }}
-d="$H"/{rel}/{name}
+l="$H"/{rel}/{name}; d="$l"; ok=""
 {check}mkdir -p "$(dirname "$d")"
 tmp=$(mktemp -d "$(dirname "$d")/.hm-stack.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT

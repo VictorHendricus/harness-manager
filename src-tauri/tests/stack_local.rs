@@ -69,8 +69,11 @@ async fn export_preview_install() {
     assert_eq!(fs::read_to_string(home.join(".codex/skills/release-notes/SKILL.md")).unwrap(), "mine\n");
     let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
     let cur = inv.skills.iter().find(|s| s.name == "release-notes" && s.location == "codex-skills").unwrap();
+    fs::set_permissions(home.join(".codex/skills/release-notes"), fs::Permissions::from_mode(0o750)).unwrap();
     let r = stack::install(&cfg, &content, &[into(Some(&cur.tree_sha))]).await.unwrap();
     assert!(r[0].ok && r[0].message.contains("backed up"), "{r:?}");
+    let mode = fs::metadata(home.join(".codex/skills/release-notes")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o750, "the folder keeps its permissions");
     assert!(fs::read_to_string(home.join(".codex/skills/release-notes/SKILL.md")).unwrap().contains("Do it."));
 
     // A tampered file is refused before anything is written.
@@ -81,6 +84,10 @@ async fn export_preview_install() {
     // A file name that differs only in case is refused (it would collide on macOS).
     let folded = content.replace("\"scripts/run me.sh\"", "\"skill.md\"");
     assert!(stack::preview(&folded).unwrap_err().to_string().contains("only in case"));
+    // ...and so is a folder that differs only in case (scripts/ vs Scripts/).
+    let folders = content.replace("\"scripts/run me.sh\"", "\"Scripts/x\",\"exec\":false,\"data\":\"\"},{\"path\":\"scripts/run me.sh\"");
+    let err = stack::preview(&folders).unwrap_err().to_string();
+    assert!(err.contains("only in case"), "{err}");
 
     // A dangling symlink where a new skill would go is a conflict: nothing is written
     // where it points.
@@ -91,6 +98,12 @@ async fn export_preview_install() {
     assert!(!r[0].ok, "{r:?}");
     assert!(!home.join("elsewhere").exists());
     fs::remove_file(&link).unwrap();
+
+    // A file whose name starts with a dash is installed like any other.
+    let dashed = renamed.replace("\"scripts/run me.sh\"", "\"-notes.md\"");
+    let r = stack::install(&cfg, &dashed, &[InstallItem { skill: "new-one".into(), machine: "local".into(), location: "claude-skills".into(), expected_tree: None }]).await.unwrap();
+    assert!(r[0].ok, "{r:?}");
+    assert!(home.join(".claude/skills/new-one/-notes.md").exists());
 
     // Overwriting through a symlinked skill replaces the target and keeps the link.
     let target = home.join("shared/release-notes");
