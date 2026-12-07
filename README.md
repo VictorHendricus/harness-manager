@@ -22,6 +22,9 @@ Supported harnesses: **Claude Code**, **Codex**, **OpenCode**, **Antigravity** (
   backed up first; a copy that changed since the last scan is skipped.
 - **Instructions**: every global `CLAUDE.md` / `AGENTS.md` per machine, with a token estimate,
   preview, edit and diff.
+- **Sync to…** (instruction file header, or **Save & sync…** in the editor): overwrite other instruction
+  files with this one. Tick which ones, on any machine; each row shows whether it differs (with a
+  diff) or is missing and will be created. Files at the same path are ticked to begin with.
 
 Every write checks that the target still has the hash from the last scan (otherwise it reports
 a conflict and writes nothing), backs the old version up to

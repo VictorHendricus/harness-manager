@@ -3,6 +3,7 @@ import { type InstructionFile, type Setup, api, relTime } from "../api";
 import { type ScanState, harnessNames, inventoryOf, machineLabel } from "../model";
 import { CodeEditor, DiffView } from "./Code";
 import { Markdown } from "./Markdown";
+import { SyncInstructionsDialog } from "./SyncInstructions";
 
 interface Ref {
   machine: string;
@@ -21,6 +22,9 @@ export function InstructionsView(props: {
   );
   const [selKey, setSelKey] = useState<string | null>(null);
   const sel = all.find((r) => refKey(r) === selKey) ?? all[0];
+  // Keyed rather than held as a Ref, so the dialog follows rescans of the source.
+  const [syncKey, setSyncKey] = useState<string | null>(null);
+  const syncing = all.find((r) => refKey(r) === syncKey);
 
   return (
     <div className="split">
@@ -55,9 +59,19 @@ export function InstructionsView(props: {
         })}
       </nav>
       {sel ? (
-        <InstructionDetail key={refKey(sel) + sel.file.sha} cur={sel} all={all} {...props} />
+        <InstructionDetail key={refKey(sel) + sel.file.sha} cur={sel} all={all} onSync={() => setSyncKey(refKey(sel))} {...props} />
       ) : (
         <div className="empty">No instruction files found.</div>
+      )}
+      {syncing && (
+        <SyncInstructionsDialog
+          setup={setup}
+          scans={scans}
+          machine={syncing.machine}
+          source={syncing.file}
+          onRescan={props.onRescan}
+          onClose={() => setSyncKey(null)}
+        />
       )}
     </div>
   );
@@ -68,6 +82,8 @@ function InstructionDetail(props: {
   cur: Ref;
   all: Ref[];
   onRescan: (m: string) => Promise<void>;
+  /** Open the sync dialog for this file (its saved version). */
+  onSync: () => void;
 }) {
   const { setup, cur, all } = props;
   const [tab, setTab] = useState<"preview" | "edit" | "compare">("preview");
@@ -80,18 +96,21 @@ function InstructionDetail(props: {
   const loc = setup.locations.find((l) => l.id === cur.file.location)!;
   const dirty = draft !== cur.file.content;
 
+  /** Returns true once the edit is saved and the machine rescanned. */
   async function save() {
     setStatus({ kind: "busy", text: "Saving…" });
     try {
       const r = await api.writeInstructions(cur.machine, cur.file.location, draft, cur.file.sha);
       if (r.status === "conflict") {
         setStatus({ kind: "err", text: "File changed on the machine since the last scan. Rescan, then redo your edit." });
-        return;
+        return false;
       }
       setStatus({ kind: "ok", text: `Saved. Backup: ${r.backup ?? "none"}` });
       await props.onRescan(cur.machine);
+      return true;
     } catch (e) {
       setStatus({ kind: "err", text: String(e) });
+      return false;
     }
   }
 
@@ -105,6 +124,13 @@ function InstructionDetail(props: {
             {Math.round(cur.file.size / 4).toLocaleString()} tokens · changed {relTime(cur.file.mtime)}
           </div>
         </div>
+        <button
+          style={{ flex: "none", whiteSpace: "nowrap" }}
+          onClick={props.onSync}
+          title={dirty ? "Syncs the saved version; your unsaved edit is not included" : "Copy this file to other machines"}
+        >
+          ⇄ Sync to…
+        </button>
       </div>
       {cur.file.lints.length > 0 && (
         <ul className="notice err lints">
@@ -131,6 +157,14 @@ function InstructionDetail(props: {
             <div className="toolbar">
               <button className="primary" disabled={!dirty || status?.kind === "busy"} onClick={save}>
                 Save
+              </button>
+              <button
+                disabled={!dirty || status?.kind === "busy"}
+                onClick={async () => {
+                  if (await save()) props.onSync();
+                }}
+              >
+                Save &amp; sync…
               </button>
               <button
                 disabled={!dirty}

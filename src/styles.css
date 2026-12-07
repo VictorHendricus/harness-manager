@@ -512,3 +512,21 @@ button.icon.add-machine { color: var(--accent); font-size: 16px; line-height: 1;
 .check.grow { flex: 1; min-width: 0; }
 .drawer-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 button.icon.danger-icon:hover:not(:disabled) { background: var(--err-soft); color: var(--err); }
+
+/* ---------- instruction sync dialog ---------- */
+.sync-quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sync-group { border: 1px solid var(--border); border-left: 3px solid var(--mc); border-radius: var(--radius); overflow: hidden; flex: none; }
+.sync-group-head { padding: 5px 10px; font-weight: 600; color: var(--mc); background: color-mix(in oklab, var(--mc) 8%, transparent); }
+.sync-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 34px; gap: 4px 12px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); }
+.sync-row.dim { opacity: 0.55; }
+.sync-state { font-size: 11.5px; white-space: nowrap; }
+.sync-state.differs { color: var(--warn); }
+.sync-state.missing { color: var(--accent); }
+.sync-state.identical { color: var(--muted); }
+.sync-counts { font-family: var(--mono); font-size: 11px; }
+.sync-counts .a { color: var(--accent); }
+.sync-counts .d { color: var(--err); }
+.sync-diff { grid-column: 1 / -1; margin: 2px 0 4px 22px; max-height: 260px; min-height: 0; }
+.sync-msg { grid-column: 1 / -1; padding-left: 22px; overflow-wrap: anywhere; }
+button.link-btn { background: none; border: none; padding: 0; color: var(--muted); font-size: 11.5px; text-decoration: underline; justify-self: end; }
+button.link-btn:hover { color: var(--text); }
