@@ -84,6 +84,7 @@ export default function App() {
         rescan,
         open: setDialog,
         repo: Object.fromEntries(skillRows(setup, scans).flatMap((r) => (r.repo ? [[r.name, r.repo]] : []))),
+        scans,
       },
     [setup, scans, fleetStatus, fleetError, refreshFleet, rescan],
   );

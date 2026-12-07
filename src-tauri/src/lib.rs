@@ -7,6 +7,7 @@ pub mod ops;
 pub mod registry;
 pub mod scan;
 pub mod skill;
+pub mod stack;
 pub mod update;
 
 use config::{Config, MachineConfig};
@@ -306,6 +307,38 @@ async fn registry_attach(name: String, source: String, id: String, write: bool) 
 }
 
 #[tauri::command]
+fn stack_default_path(name: String) -> String {
+    stack::default_path(&name)
+}
+
+#[tauri::command]
+async fn stack_export(
+    name: String,
+    note: String,
+    items: Vec<stack::ExportItem>,
+    path: String,
+) -> CmdResult<stack::Exported> {
+    let cfg = Config::load().map_err(err)?;
+    stack::export(&cfg, &name, &note, &items, &path).await.map_err(err)
+}
+
+#[tauri::command]
+fn stack_read(content: String) -> CmdResult<stack::Preview> {
+    stack::preview(&content).map_err(err)
+}
+
+#[tauri::command]
+async fn stack_install(content: String, items: Vec<stack::InstallItem>) -> CmdResult<Vec<stack::InstallResult>> {
+    let cfg = Config::load().map_err(err)?;
+    stack::install(&cfg, &content, &items).await.map_err(err)
+}
+
+#[tauri::command]
+fn stack_reveal(path: String) -> CmdResult<()> {
+    stack::reveal(&path).map_err(err)
+}
+
+#[tauri::command]
 async fn update_check() -> CmdResult<update::UpdateInfo> {
     let pre = Config::load().map(|c| c.updates.prereleases).unwrap_or(false);
     Ok(update::check(pre).await)
@@ -357,6 +390,11 @@ pub fn run() {
             registry_import,
             registry_outdated,
             registry_attach,
+            stack_default_path,
+            stack_export,
+            stack_read,
+            stack_install,
+            stack_reveal,
             update_check,
             update_install,
             update_relaunch,

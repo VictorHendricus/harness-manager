@@ -14,7 +14,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -24,7 +24,7 @@ pub enum WriteOutcome {
     Conflict { current: String },
 }
 
-fn location(cfg: &Config, machine: &str, id: &str, kind: LocationKind) -> Result<Location> {
+pub(crate) fn location(cfg: &Config, machine: &str, id: &str, kind: LocationKind) -> Result<Location> {
     let loc = harness::locations_for(cfg, machine)
         .into_iter()
         .find(|l| l.id == id)
@@ -47,7 +47,7 @@ pub(crate) fn check_skill_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn heredoc_b64(data: &[u8]) -> String {
+pub(crate) fn heredoc_b64(data: &[u8]) -> String {
     let enc = base64::engine::general_purpose::STANDARD.encode(data);
     let mut out = String::with_capacity(enc.len() + enc.len() / 76 + 1);
     for chunk in enc.as_bytes().chunks(76) {
