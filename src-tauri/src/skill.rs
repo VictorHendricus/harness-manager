@@ -145,9 +145,15 @@ pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String
     let (yaml, body) = split_frontmatter(content)?;
     let prefix = format!("{key}:");
     let mut out: Vec<String> = Vec::new();
+    // Indent of `metadata:`'s direct children; deeper keys with the same name are left alone.
+    let mut child = None;
     for l in yaml.lines() {
-        if indent(l) > 0 && out_in_metadata(&out) && l.trim_start().starts_with(&prefix) {
-            continue;
+        if !l.trim().is_empty() {
+            if indent(l) == 0 {
+                child = None;
+            } else if out_in_metadata(&out) && indent(l) == *child.get_or_insert(indent(l)) && l.trim_start().starts_with(&prefix) {
+                continue;
+            }
         }
         out.push(l.to_string());
     }
@@ -298,6 +304,8 @@ mod tests {
         assert_eq!(parse_frontmatter(&bare).unwrap().source.as_deref(), Some("s"));
         let back = with_meta(&bare, "source", None).unwrap();
         assert_eq!(back, "---\nname: a\n---\nb");
+        let nested = "---\nname: a\nmetadata:\n  provenance:\n    source: x\n    author: y\n---\nb";
+        assert!(with_meta(nested, "source", Some("o/r")).unwrap().contains("    source: x\n"));
     }
 
     #[test]

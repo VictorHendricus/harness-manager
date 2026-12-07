@@ -98,9 +98,12 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
   async function apply(commit: boolean) {
     setBusy(commit ? "commit" : "add");
     setErr(null);
+    // Skills written to the repo so far: never offered again, even if a later step fails.
+    const done = new Set<string>();
+    const settle = () => setResults((rs) => rs?.map((o) => (done.has(o.name) ? { ...o, status: "current" as const } : o)) ?? null);
+    const applied = () => (done.size ? `. Updated ${[...done].join(", ")}; commit it with Commit….` : "");
     try {
       const failed: string[] = [];
-      const done = new Set<string>();
       for (const o of chosen) {
         const res = await api.registryImport({
           id: o.staging!,
@@ -116,9 +119,8 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
       await ctx.rescan(ctx.setup.fleet!.machine);
       await ctx.refresh();
       if (failed.length) {
-        // The ones that went through are in the repo now: don't offer them again.
-        setResults((rs) => rs?.map((o) => (done.has(o.name) ? { ...o, status: "current" as const } : o)) ?? null);
-        setErr(`${failed.join("; ")}${done.size ? `. Updated ${[...done].join(", ")}; commit it with Commit….` : ""}`);
+        settle();
+        setErr(`${failed.join("; ")}${applied()}`);
         return;
       }
       if (!commit) {
@@ -133,7 +135,8 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
       }
       ctx.open({ kind: "deploy", only: chosen.length === 1 ? chosen[0].name : null });
     } catch (e) {
-      setErr(String(e));
+      settle();
+      setErr(`${String(e)}${applied()}`);
     } finally {
       setBusy(null);
     }
