@@ -131,6 +131,15 @@ pub fn with_targets(content: &str, machines: &[String]) -> Option<String> {
     Some(s)
 }
 
+/// The SKILL.md without the frontmatter keys this app writes (targets, source,
+/// source tree), to compare a copy's own content with another copy's.
+pub fn without_app_meta(content: &str) -> String {
+    let stripped = with_meta(content, "source", None)
+        .and_then(|c| with_meta(&c, "source_tree", None))
+        .and_then(|c| with_targets(&c, &[]));
+    stripped.unwrap_or_else(|| content.to_string())
+}
+
 /// Set (or with `None`, remove) a scalar `metadata.<key>` entry in the frontmatter.
 pub fn with_meta(content: &str, key: &str, value: Option<&str>) -> Option<String> {
     let (yaml, body) = split_frontmatter(content)?;
@@ -289,6 +298,16 @@ mod tests {
         assert_eq!(parse_frontmatter(&bare).unwrap().source.as_deref(), Some("s"));
         let back = with_meta(&bare, "source", None).unwrap();
         assert_eq!(back, "---\nname: a\n---\nb");
+    }
+
+    #[test]
+    fn app_meta_is_ignored_when_comparing() {
+        let up = "---\nname: a\nmetadata:\n  author: z\n---\nbody\n";
+        let ours = with_meta(up, "source", Some("o/r")).and_then(|c| with_meta(&c, "source_tree", Some("t"))).unwrap();
+        let ours = with_targets(&ours, &["x".into()]).unwrap();
+        assert_ne!(ours, up);
+        assert_eq!(without_app_meta(&ours), without_app_meta(up));
+        assert_ne!(without_app_meta(&ours.replace("body", "edited")), without_app_meta(up));
     }
 
     #[test]

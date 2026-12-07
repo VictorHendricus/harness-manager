@@ -288,6 +288,23 @@ async fn registry_import(
     registry::import(&cfg, &id, &source, &items, &targets).await.map_err(err)
 }
 
+/// Compare every repo skill that records a source with that source now.
+#[tauri::command]
+async fn registry_outdated() -> CmdResult<Vec<registry::Outdated>> {
+    let cfg = Config::load().map_err(err)?;
+    let f = cfg.fleet_info().ok_or("no [fleet] repository configured")?;
+    let inv = scan::scan(&cfg, cfg.machine(&f.machine).map_err(err)?).await.map_err(err)?;
+    let invs = [inv];
+    let tracked = registry::tracked(&cfg, &invs).map_err(err)?;
+    Ok(registry::outdated(&cfg, &tracked).await)
+}
+
+#[tauri::command]
+async fn registry_attach(name: String, source: String, id: String) -> CmdResult<registry::Attached> {
+    let cfg = Config::load().map_err(err)?;
+    registry::attach(&cfg, &name, &source, &id).await.map_err(err)
+}
+
 #[tauri::command]
 async fn update_check() -> CmdResult<update::UpdateInfo> {
     let pre = Config::load().map(|c| c.updates.prereleases).unwrap_or(false);
@@ -338,6 +355,8 @@ pub fn run() {
             registry_search,
             registry_fetch,
             registry_import,
+            registry_outdated,
+            registry_attach,
             update_check,
             update_install,
             update_relaunch,
