@@ -172,9 +172,20 @@ CLI: `hm fleet` (status + dry-run plan), `hm deploy [skill]` (apply the plan).
 
 - **Fetch.** This runs the pinned `skills` CLI (`npx skills@1.9.0 add … --copy`) on the fleet machine, inside a staging folder under `~/.cache/harness-manager/registry/`. Nothing is installed into a harness, and staging folders are removed after 12 hours. Every skill is listed with its SKILL.md and lint results, so you can review it first.
 - **Add to repo or commit.** The skills you choose are copied into the fleet repo with their targets, and their origin is recorded as `metadata.source` and `metadata.source_tree`. From there they deploy like any other fleet skill.
-- **Check for updates.** For a skill installed this way, the drawer shows **Check for updates…**. It fetches the source again and marks the skill "update available" when upstream has changed.
+- **Check for updates.** **Check for updates…** in the fleet bar fetches the source of every tracked skill (each source once) and lists which ones changed upstream, with a diff of the repo copy against the new version. Tick the ones to take: each replaces the repo copy (backed up first), keeps the machines it installs on, then commits and deploys like any other change. The skill drawer's **Check for updates…** does the same for one skill.
+- **Track a skill installed some other way.** A repo skill you copied by hand has no `metadata.source`, so nothing can check it. Its drawer shows **Track upstream…**: enter the source, and the app compares it with the repo copy (ignoring the metadata it writes itself) and records the source without changing any file. An identical copy counts as up to date; one that differs is offered the upstream version at the next check.
 
 Node.js must be available on the fleet machine. The app looks in mise, volta, nvm, bun and `/usr/local/bin`, even when it was launched without a login shell. From the terminal, `hm find <query>` and `hm fetch <source>` run the search and the staging step without importing anything.
+
+The same from the terminal:
+
+```sh
+hm outdated                          # which tracked skills have a new version upstream (changes nothing)
+hm upgrade [--deploy] [skill...]     # update them in the repo, commit (and push), and with --deploy install them
+hm track <skill> <source>            # record where a repo skill comes from, e.g. hm track frontend-design anthropics/skills
+```
+
+`hm upgrade` and `hm track` commit only when the repo's skills folder had no uncommitted changes before; otherwise they leave their change uncommitted next to yours.
 
 ## Development
 

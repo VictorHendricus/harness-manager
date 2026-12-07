@@ -432,7 +432,8 @@ pub struct Attached {
 
 /// Record `source` as the origin of a skill that is already in the repo, without
 /// changing its files. Takes a staging folder from [`fetch`] of that source. Does not commit.
-pub async fn attach(cfg: &Config, name: &str, source: &str, id: &str) -> Result<Attached> {
+/// With `write = false` it only compares.
+pub async fn attach(cfg: &Config, name: &str, source: &str, id: &str, write: bool) -> Result<Attached> {
     check_source(source)?;
     check_staging_id(id)?;
     ops::check_skill_name(name)?;
@@ -472,6 +473,9 @@ printf 'T\t%s\t%s\t%s\t%s\t%s\n' "$(tree "$s")" "$(rest "$s")" "$(rest "$d")" "$
     };
     let matches = up_rest == cur_rest && md(up_md) == md(cur_md);
     let up = *up;
+    if !write {
+        return Ok(Attached { matches });
+    }
     let (current, sha) = ops::read_skill_md(cfg, &f.machine, FLEET, name).await?;
     let mut next = skill::with_meta(&current, "source", Some(source.trim())).context("SKILL.md has no frontmatter")?;
     next = skill::with_meta(&next, "source_tree", matches.then_some(up)).context("SKILL.md has no frontmatter")?;

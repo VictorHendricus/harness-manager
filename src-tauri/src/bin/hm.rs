@@ -199,99 +199,95 @@ async fn upstream(cfg: &Config, cmd: &str, args: &[String]) -> anyhow::Result<()
     if let Some(e) = &before.error {
         anyhow::bail!("fleet repo: {e}");
     }
-    let mut updated: Vec<String> = Vec::new();
-    let message;
     if cmd == "track" {
         let [skill, source] = args else {
             anyhow::bail!("usage: hm track <skill> <source>");
         };
         let fetched = registry::fetch(cfg, source).await?;
-        let r = registry::attach(cfg, skill, source, &fetched.id).await?;
+        let r = registry::attach(cfg, skill, source, &fetched.id, true).await?;
         if r.matches {
             println!("{skill}: now tracks {source} (identical to the upstream copy)");
         } else {
             println!("{skill}: now tracks {source}; it differs from the upstream copy, so `hm upgrade {skill}` will replace it");
         }
-        updated.push(skill.clone());
-        message = format!("Track {skill} from {source}");
-    } else {
-        let deploy = args.iter().any(|a| a == "--deploy");
-        let only: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-        if let Some(bad) = args.iter().find(|a| a.starts_with("--") && *a != "--deploy") {
-            anyhow::bail!("unknown option {bad} (usage: hm {cmd} [--deploy] [skill...])");
+        commit(cfg, &before, &format!("Track {skill} from {source}")).await?;
+        println!("Run `hm deploy {skill}` to install it on the machines.");
+        return Ok(());
+    }
+    let deploy = args.iter().any(|a| a == "--deploy");
+    let only: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && *a != "--deploy") {
+        anyhow::bail!("unknown option {bad} (usage: hm {cmd} [--deploy] [skill...])");
+    }
+    let invs = [scan::scan(cfg, cfg.machine(&f.machine)?).await?];
+    let tracked: Vec<_> = registry::tracked(cfg, &invs)?
+        .into_iter()
+        .filter(|s| only.is_empty() || only.contains(&&s.name))
+        .collect();
+    for name in &only {
+        if !tracked.iter().any(|s| &&s.name == name) {
+            anyhow::bail!("{name} is not a repo skill with a recorded source (see `hm track`)");
         }
-        let invs = [scan::scan(cfg, cfg.machine(&f.machine)?).await?];
-        let tracked: Vec<_> = registry::tracked(cfg, &invs)?
-            .into_iter()
-            .filter(|s| only.is_empty() || only.contains(&&s.name))
-            .collect();
-        for name in &only {
-            if !tracked.iter().any(|s| &&s.name == name) {
-                anyhow::bail!("{name} is not a repo skill with a recorded source (see `hm track`)");
-            }
-        }
-        if tracked.is_empty() {
-            println!("No repo skill records a source. Install with the app, or record one with `hm track <skill> <source>`.");
-            return Ok(());
-        }
-        let results = registry::outdated(cfg, &tracked).await;
-        for o in &results {
-            let st = match o.status {
-                UpstreamStatus::Current => "up to date",
-                UpstreamStatus::Update => "update available",
-                UpstreamStatus::Missing => "gone from source",
-                UpstreamStatus::Error => "check failed",
-            };
-            println!("{:<32} {:<36} {st}{}", o.name, o.source, o.message.as_ref().map(|m| format!(": {m}")).unwrap_or_default());
-        }
-        let todo: Vec<_> = results.iter().filter(|o| o.status == UpstreamStatus::Update).collect();
-        if cmd == "outdated" {
-            if !todo.is_empty() {
-                println!("\nRun `hm upgrade` to update {} skill{}.", todo.len(), if todo.len() == 1 { "" } else { "s" });
-            }
-            return Ok(());
-        }
-        if todo.is_empty() {
-            println!("Nothing to upgrade.");
-            return Ok(());
-        }
-        println!();
-        for o in todo {
-            let item = registry::ImportItem { name: o.name.clone(), expected_tree: Some(o.repo_tree.clone()) };
-            let id = o.staging.as_deref().unwrap_or_default();
-            for r in registry::import(cfg, id, &o.source, &[item], &o.targets).await? {
-                println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, r.name, r.message);
-                if r.ok {
-                    updated.push(r.name);
-                }
-            }
-        }
-        if updated.is_empty() {
-            anyhow::bail!("no skill was updated");
-        }
-        message = format!("Update {} from upstream", updated.join(", "));
-        commit(cfg, &before, &message).await?;
-        if !deploy {
-            println!("Run `hm deploy` to install the new version{} on the machines.", if updated.len() == 1 { "" } else { "s" });
-            return Ok(());
-        }
-        let (invs, errs) = harness_manager_lib::scan_all(cfg).await;
-        for e in errs {
-            eprintln!("ERROR {e}");
-        }
-        for name in &updated {
-            let plan = fleet::plan(cfg, &invs, Some(name))?;
-            for w in &plan.warnings {
-                println!("warning: {w}");
-            }
-            for r in fleet::apply(cfg, plan.actions).await? {
-                println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, serde_json::to_string(&r.action)?, r.message);
-            }
+    }
+    if tracked.is_empty() {
+        println!("No repo skill records a source. Install with the app, or record one with `hm track <skill> <source>`.");
+        return Ok(());
+    }
+    let results = registry::outdated(cfg, &tracked).await;
+    for o in &results {
+        let st = match o.status {
+            UpstreamStatus::Current => "up to date",
+            UpstreamStatus::Update => "update available",
+            UpstreamStatus::Missing => "gone from source",
+            UpstreamStatus::Error => "check failed",
+        };
+        println!("{:<32} {:<36} {st}{}", o.name, o.source, o.message.as_ref().map(|m| format!(": {m}")).unwrap_or_default());
+    }
+    let todo: Vec<_> = results.iter().filter(|o| o.status == UpstreamStatus::Update).collect();
+    if cmd == "outdated" {
+        if !todo.is_empty() {
+            println!("\nRun `hm upgrade` to update {} skill{}.", todo.len(), if todo.len() == 1 { "" } else { "s" });
         }
         return Ok(());
     }
+    if todo.is_empty() {
+        println!("Nothing to upgrade.");
+        return Ok(());
+    }
+    println!();
+    let mut updated: Vec<String> = Vec::new();
+    for o in todo {
+        let item = registry::ImportItem { name: o.name.clone(), expected_tree: Some(o.repo_tree.clone()) };
+        let id = o.staging.as_deref().unwrap_or_default();
+        for r in registry::import(cfg, id, &o.source, &[item], &o.targets).await? {
+            println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, r.name, r.message);
+            if r.ok {
+                updated.push(r.name);
+            }
+        }
+    }
+    if updated.is_empty() {
+        anyhow::bail!("no skill was updated");
+    }
+    let message = format!("Update {} from upstream", updated.join(", "));
     commit(cfg, &before, &message).await?;
-    println!("Run `hm deploy {}` to install it on the machines.", updated[0]);
+    if !deploy {
+        println!("Run `hm deploy` to install the new version{} on the machines.", if updated.len() == 1 { "" } else { "s" });
+        return Ok(());
+    }
+    let (invs, errs) = harness_manager_lib::scan_all(cfg).await;
+    for e in errs {
+        eprintln!("ERROR {e}");
+    }
+    for name in &updated {
+        let plan = fleet::plan(cfg, &invs, Some(name))?;
+        for w in &plan.warnings {
+            println!("warning: {w}");
+        }
+        for r in fleet::apply(cfg, plan.actions).await? {
+            println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, serde_json::to_string(&r.action)?, r.message);
+        }
+    }
     Ok(())
 }
 

@@ -209,7 +209,27 @@ export const api = {
   registryFetch: (source: string) => invoke<RegistryFetched>("registry_fetch", { source }),
   registryImport: (args: { id: string; source: string; items: { name: string; expected_tree: string | null }[]; targets: string[] }) =>
     invoke<RegistryImportResult[]>("registry_import", args),
+  /** Fetch the source of every repo skill that records one, and compare. */
+  registryOutdated: () => invoke<Outdated[]>("registry_outdated"),
+  /** Record `source` on a repo skill (`write: false` only compares). `id`: staging folder from registryFetch. */
+  registryAttach: (args: { name: string; source: string; id: string; write: boolean }) =>
+    invoke<{ matches: boolean }>("registry_attach", args),
 };
+
+export type UpstreamStatus = "current" | "update" | "missing" | "error";
+
+export interface Outdated {
+  name: string;
+  source: string;
+  status: UpstreamStatus;
+  /** Tree of the repo copy (expected_tree for registryImport). */
+  repo_tree: string;
+  /** Targets to keep (empty = every machine). */
+  targets: string[];
+  staging: string | null;
+  upstream: RegistryCandidate | null;
+  message: string | null;
+}
 
 export interface RegistryHit {
   source: string;

@@ -300,9 +300,9 @@ async fn registry_outdated() -> CmdResult<Vec<registry::Outdated>> {
 }
 
 #[tauri::command]
-async fn registry_attach(name: String, source: String, id: String) -> CmdResult<registry::Attached> {
+async fn registry_attach(name: String, source: String, id: String, write: bool) -> CmdResult<registry::Attached> {
     let cfg = Config::load().map_err(err)?;
-    registry::attach(&cfg, &name, &source, &id).await.map_err(err)
+    registry::attach(&cfg, &name, &source, &id, write).await.map_err(err)
 }
 
 #[tauri::command]
