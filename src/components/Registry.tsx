@@ -38,6 +38,8 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
   const { ctx } = props;
   const [query, setQuery] = useState(props.source ?? "");
   const [hits, setHits] = useState<RegistryHit[] | null>(null);
+  // The query that produced `hits`, restored when going back from a review.
+  const [searched, setSearched] = useState("");
   const [fetched, setFetched] = useState<RegistryFetched | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<string | null>(null);
@@ -50,12 +52,29 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
     setBusy("search");
     setErr(null);
     try {
-      setHits(await api.registrySearch(query));
+      const res = await api.registrySearch(query);
+      setHits(res);
+      setSearched(query);
+      clearReview();
     } catch (e) {
       setErr(String(e));
     } finally {
       setBusy(null);
     }
+  }
+
+  function clearReview() {
+    setFetched(null);
+    setPicked(new Set());
+    setPreview(null);
+    setTargets(null);
+    setMessage("");
+  }
+
+  function backToResults() {
+    clearReview();
+    setErr(null);
+    setQuery(searched);
   }
 
   async function fetchSource(source: string, only?: string) {
@@ -228,6 +247,11 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
       {fetched && (
         <>
           <div className="reg-head">
+            {hits && (
+              <button className="link small" disabled={busy !== null} onClick={backToResults}>
+                ← Back to results
+              </button>
+            )}
             <span className="muted small">
               <b className="mono">{fetched.source}</b> · {fetched.skills.length} skill{fetched.skills.length === 1 ? "" : "s"}
             </span>
