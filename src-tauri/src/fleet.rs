@@ -30,6 +30,17 @@ const GIT_ENV: &str = r#"
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 cd "$H"/"$REPO" 2>/dev/null || { printf 'ERR\tRepository folder not found\n'; exit 0; }
 git rev-parse --git-dir >/dev/null 2>&1 || { printf 'ERR\tNot a git repository\n'; exit 0; }
+# One line from git's error output: hints and the `To <url>` line dropped, and the
+# common "someone else pushed first" rejection explained.
+gerr() {
+  case "$1" in
+    *'[rejected]'*'(fetch first)'*|*'[rejected]'*'(non-fast-forward)'*)
+      printf 'the remote has commits this repo does not. Pull, then push again.' ;;
+    *'CONFLICT'*)
+      printf 'local commits conflict with the remote ones. Nothing was changed; merge them in a terminal.' ;;
+    *) printf '%s' "$1" | sed '/^hint:/d; /^To /d' | tr '\n' ' ' ;;
+  esac
+}
 "#;
 
 #[derive(Debug, Serialize, Default)]
@@ -151,13 +162,12 @@ pub async fn commit(cfg: &Config, message: &str, push: bool) -> Result<GitResult
     let body = format!(
         r#"set -e
 git add -A -- "$SKILLS"
-if git diff --cached --quiet -- "$SKILLS"; then echo "Nothing to commit" >&2; exit 1; fi
+if git diff --cached --quiet -- "$SKILLS"; then printf 'ERR\tNothing to commit'; exit 0; fi
 git commit -q -m {msg} -- "$SKILLS"
-printf 'Committed %s' "$(git rev-parse --short HEAD)"
-if [ {push} = 1 ]; then
-  set +e
-  if e=$(git push -q 2>&1); then printf ' and pushed'; else printf '. Push failed: %s' "$e"; exit 1; fi
-fi
+c=$(git rev-parse --short HEAD)
+if [ {push} = 0 ]; then printf 'Committed %s' "$c"
+elif e=$(git push -q 2>&1); then printf 'Committed %s and pushed' "$c"
+else printf 'ERR\tCommitted %s, but push failed: %s' "$c" "$(gerr "$e")"; fi
 "#,
         msg = sq(message.trim()),
         push = if push { 1 } else { 0 },
@@ -179,12 +189,21 @@ GIT_INDEX_FILE=$tmp git diff --cached --no-color --no-ext-diff -- "$SKILLS" | he
     .await
 }
 
+// Failures print `ERR\t…` and exit 0: a non-zero exit would drop stdout, where git's
+// message is, and leave only an empty "script failed".
 pub async fn push(cfg: &Config) -> Result<GitResult> {
-    git(cfg, "git push -q 2>&1 && printf 'Pushed'").await
+    git(cfg, r#"if e=$(git push -q 2>&1); then printf 'Pushed'; else printf 'ERR\tPush failed: %s' "$(gerr "$e")"; fi"#).await
 }
 
+/// Pull, replaying local commits on top of the remote ones, so a commit made here
+/// while another machine pushed can still go out. A conflict leaves the repo as it was.
 pub async fn pull(cfg: &Config) -> Result<GitResult> {
-    git(cfg, "git pull -q --ff-only 2>&1 && printf 'Up to date at %s' \"$(git rev-parse --short HEAD)\"").await
+    git(
+        cfg,
+        r#"if e=$(git pull -q --rebase --autostash 2>&1); then printf 'Up to date at %s' "$(git rev-parse --short HEAD)"
+else git rebase --abort >/dev/null 2>&1; printf 'ERR\tPull failed: %s' "$(gerr "$e")"; fi"#,
+    )
+    .await
 }
 
 /// Copy a skill from a machine into the repo, optionally rewriting its targets
