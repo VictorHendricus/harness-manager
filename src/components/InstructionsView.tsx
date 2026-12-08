@@ -2,6 +2,7 @@ import { useState } from "react";
 import { type InstructionFile, type Setup, api, relTime } from "../api";
 import { type ScanState, harnessNames, inventoryOf, machineLabel } from "../model";
 import { CodeEditor, DiffView } from "./Code";
+import { Modal } from "./Fleet";
 import { Markdown } from "./Markdown";
 import { SyncInstructionsDialog } from "./SyncInstructions";
 
@@ -22,9 +23,11 @@ export function InstructionsView(props: {
   );
   const [selKey, setSelKey] = useState<string | null>(null);
   const sel = all.find((r) => refKey(r) === selKey) ?? all[0];
-  // Keyed rather than held as a Ref, so the dialog follows rescans of the source.
+  // Keyed rather than held as a Ref, so dialogs follow rescans of the source.
   const [syncKey, setSyncKey] = useState<string | null>(null);
   const syncing = all.find((r) => refKey(r) === syncKey);
+  const [deleteKey, setDeleteKey] = useState<string | null>(null);
+  const deleting = all.find((r) => refKey(r) === deleteKey);
 
   return (
     <div className="split">
@@ -59,7 +62,14 @@ export function InstructionsView(props: {
         })}
       </nav>
       {sel ? (
-        <InstructionDetail key={refKey(sel) + sel.file.sha} cur={sel} all={all} onSync={() => setSyncKey(refKey(sel))} {...props} />
+        <InstructionDetail
+          key={refKey(sel) + sel.file.sha}
+          cur={sel}
+          all={all}
+          onSync={() => setSyncKey(refKey(sel))}
+          onDelete={() => setDeleteKey(refKey(sel))}
+          {...props}
+        />
       ) : (
         <div className="empty">No instruction files found.</div>
       )}
@@ -73,6 +83,15 @@ export function InstructionsView(props: {
           onClose={() => setSyncKey(null)}
         />
       )}
+      {deleting && (
+        <DeleteInstructionDialog
+          setup={setup}
+          machine={deleting.machine}
+          source={deleting.file}
+          onRescan={props.onRescan}
+          onClose={() => setDeleteKey(null)}
+        />
+      )}
     </div>
   );
 }
@@ -84,6 +103,8 @@ function InstructionDetail(props: {
   onRescan: (m: string) => Promise<void>;
   /** Open the sync dialog for this file (its saved version). */
   onSync: () => void;
+  /** Open the delete confirmation dialog for this file. */
+  onDelete: () => void;
 }) {
   const { setup, cur, all } = props;
   const [tab, setTab] = useState<"preview" | "edit" | "compare">("preview");
@@ -124,13 +145,25 @@ function InstructionDetail(props: {
             {Math.round(cur.file.size / 4).toLocaleString()} tokens · changed {relTime(cur.file.mtime)}
           </div>
         </div>
-        <button
-          style={{ flex: "none", whiteSpace: "nowrap" }}
-          onClick={props.onSync}
-          title={dirty ? "Syncs the saved version; your unsaved edit is not included" : "Copy this file to other machines"}
-        >
-          ⇄ Sync to…
-        </button>
+        <div className="drawer-actions" style={{ gap: 6 }}>
+          <button
+            style={{ flex: "none", whiteSpace: "nowrap" }}
+            onClick={props.onSync}
+            title={dirty ? "Syncs the saved version; your unsaved edit is not included" : "Copy this file to other machines"}
+          >
+            ⇄ Sync to…
+          </button>
+          <button
+            className="icon danger-icon"
+            onClick={props.onDelete}
+            title="Delete this instruction file…"
+            aria-label="Delete instruction file"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.6 9h6.8L12 4M6.8 6.5v4M9.2 6.5v4" />
+            </svg>
+          </button>
+        </div>
       </div>
       {cur.file.lints.length > 0 && (
         <ul className="notice err lints">
@@ -205,5 +238,62 @@ function InstructionDetail(props: {
           ))}
       </div>
     </section>
+  );
+}
+
+function DeleteInstructionDialog(props: {
+  setup: Setup;
+  machine: string;
+  source: InstructionFile;
+  onRescan: (m: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { setup, machine, source } = props;
+  const loc = setup.locations.find((l) => l.id === source.location)!;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.removeInstructions(machine, source.location, source.sha);
+      if (r.status === "conflict") {
+        setError("File changed on the machine since the last scan. Rescan and try again.");
+        setBusy(false);
+        return;
+      }
+      await props.onRescan(machine);
+      props.onClose();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      width={480}
+      title={<>Delete {loc.label}?</>}
+      onClose={props.onClose}
+      footer={
+        <>
+          <div className="sp" />
+          <button disabled={busy} onClick={props.onClose}>
+            Cancel
+          </button>
+          <button className="danger" disabled={busy} onClick={run}>
+            {busy ? "Deleting…" : "Delete file"}
+          </button>
+        </>
+      }
+    >
+      <p className="muted small">
+        Delete <code className="mono">{loc.label}</code> on <b>{machineLabel(setup, machine)}</b> (read by{" "}
+        {harnessNames(setup, loc)}). The file is backed up to <code>~/.local/state/harness-manager/backups/</code> on{" "}
+        {machineLabel(setup, machine)} first.
+      </p>
+      {error && <div className="notice err flush">{error}</div>}
+    </Modal>
   );
 }

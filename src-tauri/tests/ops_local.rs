@@ -48,9 +48,29 @@ async fn scan_edit_conflict_and_sync() {
     assert!(matches!(r, WriteOutcome::Conflict { .. }));
     assert_eq!(fs::read_to_string(home.join(".claude/skills/demo/SKILL.md")).unwrap(), new);
 
-    // Instructions edit.
-    let r = ops::write_instructions(&cfg, "local", "codex-agents-md", "# new\n", Some(&agents.sha)).await.unwrap();
-    assert!(matches!(r, WriteOutcome::Ok { .. }));
+    // Instructions edit and delete.
+    let new_agents_sha = match ops::write_instructions(&cfg, "local", "codex-agents-md", "# new\n", Some(&agents.sha))
+        .await
+        .unwrap()
+    {
+        WriteOutcome::Ok { sha, .. } => sha,
+        o => panic!("{o:?}"),
+    };
+    // Stale hash -> conflict, instruction file untouched.
+    let r = ops::remove_instructions(&cfg, "local", "codex-agents-md", &agents.sha).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Conflict { .. }));
+    assert!(home.join(".codex/AGENTS.md").exists());
+    // Non-instruction location is rejected.
+    assert!(ops::remove_instructions(&cfg, "local", "claude-skills", &new_agents_sha).await.is_err());
+    // Right hash -> backed up and removed.
+    match ops::remove_instructions(&cfg, "local", "codex-agents-md", &new_agents_sha).await.unwrap() {
+        WriteOutcome::Ok { backup, .. } => assert_eq!(fs::read_to_string(backup.unwrap()).unwrap(), "# new\n"),
+        o => panic!("{o:?}"),
+    }
+    assert!(!home.join(".codex/AGENTS.md").exists());
+    // Removing an already-deleted file returns conflict.
+    let r = ops::remove_instructions(&cfg, "local", "codex-agents-md", &new_agents_sha).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Conflict { .. }));
 
     // Sync to a location where the skill is missing (creates it, including the parent dir).
     let r = ops::sync_skill(&cfg, "local", "claude-skills", "demo", "local", "agents-skills", None).await.unwrap();

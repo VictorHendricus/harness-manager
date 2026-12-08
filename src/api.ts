@@ -166,6 +166,8 @@ export const api = {
   scan: (machine: string) => invoke<Inventory>("scan_machine", { machine }),
   writeInstructions: (machine: string, location: string, content: string, expected: string | null) =>
     invoke<WriteOutcome>("write_instructions", { machine, location, content, expected }),
+  removeInstructions: (machine: string, location: string, expected: string) =>
+    invoke<WriteOutcome>("remove_instructions", { machine, location, expected }),
   writeSkillMd: (
     machine: string,
     location: string,
