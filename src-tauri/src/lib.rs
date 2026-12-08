@@ -118,6 +118,16 @@ async fn write_instructions(
 }
 
 #[tauri::command]
+async fn remove_instructions(
+    machine: String,
+    location: String,
+    expected: String,
+) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    ops::remove_instructions(&cfg, &machine, &location, &expected).await.map_err(err)
+}
+
+#[tauri::command]
 async fn write_skill_md(
     machine: String,
     location: String,
@@ -372,6 +382,7 @@ pub fn run() {
             scan_machine,
             create_skill,
             write_instructions,
+            remove_instructions,
             write_skill_md,
             sync_skill,
             skill_files,

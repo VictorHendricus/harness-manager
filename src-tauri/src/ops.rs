@@ -128,6 +128,31 @@ pub async fn write_instructions(
     run_write(&host, &write_file_script(&path, content.as_bytes(), expected)).await
 }
 
+/// Remove a global instruction file (backed up first). A symlinked file loses only the link.
+pub async fn remove_instructions(
+    cfg: &Config,
+    machine: &str,
+    location_id: &str,
+    expected: &str,
+) -> Result<WriteOutcome> {
+    let loc = location(cfg, machine, location_id, LocationKind::Instructions)?;
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let script = format!(
+        r#"{PRELUDE}{BACKUP_FN}
+set -e
+f="$H"/{rel}
+[ -f "$f" ] || {{ echo "CONFLICT " >&2; exit {CONFLICT_EXIT}; }}
+cur=$(sha < "$f")
+if [ "$cur" != {exp} ]; then echo "CONFLICT $cur" >&2; exit {CONFLICT_EXIT}; fi
+if [ -L "$f" ]; then backup "$(readlink -f "$f")"; rm -f "$f"; else backup "$f"; rm -f "$f"; fi
+printf 'OK\t\n'
+"#,
+        rel = sq(&loc.home_rel),
+        exp = sq(expected),
+    );
+    run_write(&host, &script).await
+}
+
 pub async fn write_skill_md(
     cfg: &Config,
     machine: &str,

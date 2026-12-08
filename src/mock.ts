@@ -11,7 +11,12 @@ export async function installMockIfBrowser() {
   if (!res.ok) throw new Error("No public/fixture.json: run `cargo run --bin hm -- dump > public/fixture.json`");
   const fx = await res.json();
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  type MockInv = { machine: string; hostname: string; skills: { name: string; location: string; tree_sha: string }[] };
+  type MockInv = {
+    machine: string;
+    hostname: string;
+    instructions?: { location: string }[];
+    skills: { name: string; location: string; tree_sha: string }[];
+  };
   const inventories: MockInv[] = fx.inventories;
   const MOCK_HOSTS = ["ovh-vps", "build-box", "old-nas"];
   mockIPC(async (cmd, args) => {
@@ -85,6 +90,12 @@ export async function installMockIfBrowser() {
         await delay(300);
         const inv = inventories.find((i) => i.machine === a.machine);
         if (inv) inv.skills = inv.skills.filter((s) => !(s.name === a.skill && s.location === a.location));
+        return { status: "ok", sha: "", backup: "~/.local/state/harness-manager/backups/mock" };
+      }
+      case "remove_instructions": {
+        await delay(300);
+        const inv = inventories.find((i) => i.machine === a.machine);
+        if (inv?.instructions) inv.instructions = inv.instructions.filter((f) => f.location !== a.location);
         return { status: "ok", sha: "", backup: "~/.local/state/harness-manager/backups/mock" };
       }
       case "scan_machine": {
