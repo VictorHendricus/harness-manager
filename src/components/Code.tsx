@@ -22,6 +22,7 @@ function baseExtensions(readOnly: boolean): Extension[] {
 export function CodeEditor(props: {
   initial: string;
   readOnly?: boolean;
+  autoFocus?: boolean;
   onChange?: (value: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -39,6 +40,7 @@ export function CodeEditor(props: {
         }),
       ],
     });
+    if (props.autoFocus) view.focus();
     return () => view.destroy();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -372,6 +372,27 @@ button.link:hover { text-decoration: underline; }
 .list-item.active { background: var(--accent-soft); }
 .list-item .tag { margin-left: 6px; }
 .list-empty { padding: 2px 8px; }
+.instruction-list-actions { border-bottom: 1px solid var(--border); margin-bottom: 10px; padding-bottom: 10px; }
+.instruction-new { width: 100%; font-weight: 500; }
+.instruction-new > span { color: var(--accent); margin-right: 4px; }
+.instruction-create-summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  padding: 7px 8px; background: var(--sunken); border-radius: var(--radius);
+}
+.instruction-create-summary > span { flex: 1; }
+.instruction-create-field { border: 0; padding: 0; margin: 0; min-width: 0; }
+.instruction-create-field legend { margin-bottom: 6px; padding: 0; }
+.instruction-create-field p { margin: 5px 0 0; }
+.instruction-create-field .machine-check:has(input:checked) { background: color-mix(in oklab, var(--mc) 10%, transparent); }
+.instruction-create-field .machine-check .small { color: var(--muted); }
+.instruction-create-target {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px;
+  padding: 6px 10px; border-bottom: 1px solid var(--border);
+}
+.instruction-create-target:last-child { border-bottom: 0; }
+.instruction-create-target:has(input:checked):not(.sync-group-head) { background: var(--accent-soft); }
+.instruction-create-target code, .instruction-create-note code { overflow-wrap: anywhere; }
+.instruction-create-note { flex: 1 1 230px; }
 .doc { display: flex; flex-direction: column; overflow: hidden; background: var(--panel); min-width: 0; }
 .doc .drawer-head h2 { font-family: var(--mono); font-size: 15px; }
 

@@ -1,16 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { type InstructionFile, type Setup, api, relTime } from "../api";
-import { type ScanState, harnessNames, inventoryOf, machineLabel } from "../model";
+import { type ScanState, copyKey, harnessNames, inventoryOf, machineLabel } from "../model";
 import { CodeEditor, DiffView } from "./Code";
 import { Modal } from "./Fleet";
 import { Markdown } from "./Markdown";
+import { type CreatedInstruction, NewInstructionsDialog } from "./NewInstructions";
 import { SyncInstructionsDialog } from "./SyncInstructions";
 
 interface Ref {
   machine: string;
   file: InstructionFile;
 }
-const refKey = (r: { machine: string; file: { location: string } }) => `${r.machine}\u0000${r.file.location}`;
+const refKey = (r: Ref) => copyKey(r.machine, r.file.location);
 
 export function InstructionsView(props: {
   setup: Setup;
@@ -23,6 +24,10 @@ export function InstructionsView(props: {
   );
   const [selKey, setSelKey] = useState<string | null>(null);
   const sel = all.find((r) => refKey(r) === selKey) ?? all[0];
+  const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState<CreatedInstruction[]>([]);
+  const [openInEdit, setOpenInEdit] = useState<CreatedInstruction | null>(null);
+  const justCreated = !!sel && openInEdit?.key === refKey(sel) && openInEdit.sha === sel.file.sha;
   // Keyed rather than held as a Ref, so dialogs follow rescans of the source.
   const [syncKey, setSyncKey] = useState<string | null>(null);
   const syncing = all.find((r) => refKey(r) === syncKey);
@@ -32,6 +37,14 @@ export function InstructionsView(props: {
   return (
     <div className="split">
       <nav className="list">
+        <div className="instruction-list-actions">
+          <button className="instruction-new" aria-haspopup="dialog" onClick={(event) => {
+            event.currentTarget.focus();
+            setCreating(true);
+          }}>
+            <span aria-hidden="true">+</span> New file…
+          </button>
+        </div>
         {setup.machines.map((m) => {
           const files = all.filter((r) => r.machine === m.id);
           const inv = inventoryOf(scans[m.id]);
@@ -47,9 +60,15 @@ export function InstructionsView(props: {
                   <button
                     key={refKey(r)}
                     className={sel && refKey(sel) === refKey(r) ? "list-item active" : "list-item"}
-                    onClick={() => setSelKey(refKey(r))}
+                    onClick={() => {
+                      setSelKey(refKey(r));
+                      setOpenInEdit(null);
+                    }}
                   >
-                    <div className="mono">{loc.label}</div>
+                    <div className="mono">
+                      {loc.label}
+                      {created.some((f) => f.key === refKey(r) && f.sha === r.file.sha) && <span className="tag">new</span>}
+                    </div>
                     <div className="muted small">
                       ~{Math.round(r.file.size / 4).toLocaleString()} tokens · {harnessNames(setup, loc)}
                       {r.file.lints.length > 0 && <span className="tag err">{r.file.lints.length}</span>}
@@ -66,12 +85,28 @@ export function InstructionsView(props: {
           key={refKey(sel) + sel.file.sha}
           cur={sel}
           all={all}
+          createdCount={justCreated ? created.length : 0}
           onSync={() => setSyncKey(refKey(sel))}
           onDelete={() => setDeleteKey(refKey(sel))}
           {...props}
         />
       ) : (
         <div className="empty">No instruction files found.</div>
+      )}
+      {creating && (
+        <NewInstructionsDialog
+          setup={setup}
+          scans={scans}
+          initialMachine={sel?.machine}
+          onRescan={props.onRescan}
+          onClose={(files) => {
+            setCreating(false);
+            if (!files.length) return;
+            setCreated(files);
+            setSelKey(files[0].key);
+            setOpenInEdit(files[0]);
+          }}
+        />
       )}
       {syncing && (
         <SyncInstructionsDialog
@@ -100,6 +135,7 @@ function InstructionDetail(props: {
   setup: Setup;
   cur: Ref;
   all: Ref[];
+  createdCount: number;
   onRescan: (m: string) => Promise<void>;
   /** Open the sync dialog for this file (its saved version). */
   onSync: () => void;
@@ -107,7 +143,7 @@ function InstructionDetail(props: {
   onDelete: () => void;
 }) {
   const { setup, cur, all } = props;
-  const [tab, setTab] = useState<"preview" | "edit" | "compare">("preview");
+  const [tab, setTab] = useState<"preview" | "edit" | "compare">(props.createdCount ? "edit" : "preview");
   const [draft, setDraft] = useState(cur.file.content);
   const [rev, setRev] = useState(0);
   const [status, setStatus] = useState<{ kind: "ok" | "err" | "busy"; text: string } | null>(null);
@@ -116,6 +152,11 @@ function InstructionDetail(props: {
   const other = others.find((o) => refKey(o) === otherKey);
   const loc = setup.locations.find((l) => l.id === cur.file.location)!;
   const dirty = draft !== cur.file.content;
+
+  // A rescan can mount the first file before the creation dialog closes.
+  useEffect(() => {
+    if (props.createdCount) setTab("edit");
+  }, [props.createdCount]);
 
   /** Returns true once the edit is saved and the machine rescanned. */
   async function save() {
@@ -208,9 +249,13 @@ function InstructionDetail(props: {
               >
                 Revert
               </button>
-              {status && <span className={`status ${status.kind}`}>{status.text}</span>}
+              {status ? <span className={`status ${status.kind}`}>{status.text}</span> : props.createdCount > 0 && (
+                <span className="status ok" role="status">
+                  {props.createdCount === 1 ? "File created." : `Created ${props.createdCount} files. Pick the other new files in the list to edit them.`}
+                </span>
+              )}
             </div>
-            <CodeEditor key={rev} initial={draft} onChange={setDraft} />
+            <CodeEditor key={rev} initial={draft} onChange={setDraft} autoFocus={props.createdCount > 0} />
           </div>
         )}
         {tab === "compare" &&

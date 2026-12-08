@@ -115,6 +115,35 @@ printf 'OK\t%s\n' "$(sha < "$f")"
     )
 }
 
+/// Publish a complete file without replacing anything at the destination.
+fn create_file_script(path_expr: &str, content: &[u8]) -> String {
+    format!(
+        r#"{PRELUDE}
+set -e
+f={path_expr}
+conflict() {{ echo "CONFLICT " >&2; exit {CONFLICT_EXIT}; }}
+exists() {{ [ -e "$f" ] || [ -L "$f" ]; }}
+if exists; then conflict; fi
+dir=$(dirname "$f")
+mkdir -p "$dir"
+stage=$(mktemp -d "$dir/.hm-create.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT; trap 'exit 1' HUP INT TERM
+tmp="$stage/$(basename "$f")"
+base64 -d > "$tmp" <<'HM_EOF'
+{data}HM_EOF
+digest=$(sha < "$tmp")
+# Linking into the parent directory fails atomically if that basename already exists.
+if ! link_error=$(ln "$tmp" "$dir" 2>&1); then
+    if exists; then conflict; fi
+    printf '%s\n' "$link_error" >&2
+    exit 1
+fi
+printf 'OK\t%s\n' "$digest"
+"#,
+        data = heredoc_b64(content),
+    )
+}
+
 pub async fn write_instructions(
     cfg: &Config,
     machine: &str,
@@ -125,7 +154,11 @@ pub async fn write_instructions(
     let loc = location(cfg, machine, location_id, LocationKind::Instructions)?;
     let host = Host::for_machine(cfg.machine(machine)?);
     let path = format!("\"$H\"/{}", sq(&loc.home_rel));
-    run_write(&host, &write_file_script(&path, content.as_bytes(), expected)).await
+    let script = match expected {
+        Some(sha) => write_file_script(&path, content.as_bytes(), Some(sha)),
+        None => create_file_script(&path, content.as_bytes()),
+    };
+    run_write(&host, &script).await
 }
 
 /// Remove a global instruction file (backed up first). A symlinked file loses only the link.

@@ -96,7 +96,14 @@ pub fn build_script(locations: &[Location]) -> String {
         match loc.kind {
             LocationKind::Instructions => s.push_str(&format!(
                 r#"f={path}
-if [ -f "$f" ]; then printf 'L\t%s\t1\n' {id}; printf 'I\t%s\t%s\t%s\t%s\t%s\t%s\n' {id} "$f" "$(sha < "$f")" "$(mt "$f")" "$(sz "$f")" "$(b64 < "$f")"; else printf 'L\t%s\t0\n' {id}; fi
+if [ -f "$f" ]; then
+    printf 'L\t%s\t1\n' {id}
+    printf 'I\t%s\t%s\t%s\t%s\t%s\t%s\n' {id} "$f" "$(sha < "$f")" "$(mt "$f")" "$(sz "$f")" "$(b64 < "$f")"
+elif [ -e "$f" ] || [ -L "$f" ]; then
+    printf 'L\t%s\t1\n' {id}
+else
+    printf 'L\t%s\t0\n' {id}
+fi
 "#
             )),
             LocationKind::SkillsDir => s.push_str(&format!(
