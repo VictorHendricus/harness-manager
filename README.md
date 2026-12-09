@@ -231,6 +231,12 @@ and creates the GitHub Release with notes generated from the commits since the p
 starts the `release` workflow, which builds the Linux and macOS archives and attaches them to it (about 10 minutes);
 until then the app falls back to building from source.
 
+### Landing page
+
+`site/` is the project's landing page: static files with no build step. The `Landing page` workflow publishes it to
+GitHub Pages when `site/` changes on `main`. To preview it locally, run `python3 -m http.server -d site`. It can also
+be hosted on Cloudflare Pages with `npx wrangler pages deploy site`.
+
 ## Architecture
 
 ```
