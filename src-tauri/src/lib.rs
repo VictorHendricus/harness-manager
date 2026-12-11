@@ -250,9 +250,9 @@ async fn fleet_plan(only: Option<String>) -> CmdResult<fleet::Plan> {
 }
 
 #[tauri::command]
-async fn fleet_apply(actions: Vec<fleet::Action>) -> CmdResult<Vec<fleet::ActionResult>> {
+async fn fleet_apply(actions: Vec<fleet::Action>, stamps: Option<Vec<fleet::Stamp>>) -> CmdResult<Vec<fleet::ActionResult>> {
     let cfg = Config::load().map_err(err)?;
-    fleet::apply(&cfg, actions).await.map_err(err)
+    fleet::apply(&cfg, actions, &stamps.unwrap_or_default()).await.map_err(err)
 }
 
 #[tauri::command]

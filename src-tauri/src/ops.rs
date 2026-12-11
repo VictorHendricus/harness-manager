@@ -59,6 +59,11 @@ pub(crate) fn heredoc_b64(data: &[u8]) -> String {
     out
 }
 
+/// Deploy stamp: a dotfile in a deployed skill folder holding the tree hash of the
+/// repo version written there. Dotfiles are left out of tree hashes and copies, so the
+/// stamp never changes a copy's hash or travels back into the repo.
+pub const STAMP: &str = ".hm-deployed";
+
 pub(crate) const BACKUP_FN: &str = r#"
 BK="$H/.local/state/harness-manager/backups/$(date +%Y%m%dT%H%M%S)-$$"
 backup() { mkdir -p "$BK$(dirname "$1")" && cp -pR "$1" "$BK$1" && printf 'BACKUP\t%s\n' "$BK$1"; }
@@ -294,14 +299,42 @@ base64 -d <<'HM_EOF' | tar xzf - -C "$tmp"
 {data}HM_EOF
 if [ -d "$d" ]; then backup "$d"; rm -rf "$d"; fi
 mv "$tmp" "$d"
-printf 'OK\t%s\n' "$(tree "$d")"
+t=$(tree "$d")
+[ {stamp} = 1 ] && printf '%s\n' "$t" > "$d"/{STAMP}
+printf 'OK\t%s\n' "$t"
 "#,
         rel = sq(&dst_loc.home_rel),
         name = sq(skill),
         exp = sq(expected_tree.unwrap_or("")),
         data = heredoc_b64(&archive),
+        // Copies of the repo version record it, so a later edit on the machine shows.
+        stamp = if src_location == harness::FLEET && dst_location != harness::FLEET { 1 } else { 0 },
     );
     run_write(&dst_host, &unpack).await
+}
+
+/// Record `tree` as the deployed version of skills on one machine, for copies that
+/// still have exactly that tree (others are left alone). One round trip per machine.
+/// Items: (location id, skill, tree). Returns how many stamps were written.
+pub async fn stamp_skills(cfg: &Config, machine: &str, items: &[(String, String, String)]) -> Result<usize> {
+    let mut body = String::new();
+    for (loc_id, skill, tree) in items {
+        check_skill_name(skill)?;
+        let loc = location(cfg, machine, loc_id, LocationKind::SkillsDir)?;
+        body.push_str(&format!(
+            "d=\"$H\"/{rel}/{name}; [ -L \"$d\" ] && d=$(readlink -f \"$d\")\n\
+             if [ -d \"$d\" ] && [ \"$(tree \"$d\")\" = {t} ]; then printf '%s\\n' {t} > \"$d\"/{STAMP} && echo STAMPED; fi\n",
+            rel = sq(&loc.home_rel),
+            name = sq(skill),
+            t = sq(tree),
+        ));
+    }
+    if body.is_empty() {
+        return Ok(0);
+    }
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let out = host.run(&format!("{PRELUDE}\n{body}exit 0\n"), TIMEOUT).await?;
+    Ok(String::from_utf8_lossy(&out).lines().filter(|l| *l == "STAMPED").count())
 }
 
 /// Remove a skill folder (backed up first). A symlinked folder loses only the link.

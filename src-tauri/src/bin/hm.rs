@@ -5,7 +5,9 @@
 //!   hm script          print the scan script (debugging)
 //!   hm sync <skill> <machine>:<location>   copy that copy over every differing copy
 //!   hm fleet           fleet repo status and deploy plan
-//!   hm deploy [skill]  apply the deploy plan
+//!   hm deploy [skill]  apply the deploy plan (copies edited on a machine are skipped)
+//!   hm promote <skill> <machine>[:<location>]  make a machine's copy the repo version,
+//!                      commit it and deploy it everywhere
 //!   hm find <query>     search the skills registry
 //!   hm fetch <source>   stage a registry source for review (does not import)
 //!   hm outdated         compare repo skills that record a source with that source now
@@ -19,7 +21,7 @@ use harness_manager_lib::{config::Config, fleet, harness, registry, scan, update
 use registry::UpstreamStatus;
 use std::collections::BTreeMap;
 
-const USAGE: &str = "scan | drift | sync | fleet | deploy | find | fetch | outdated | upgrade | track | version | update | dump | script";
+const USAGE: &str = "scan | drift | sync | fleet | deploy | promote | find | fetch | outdated | upgrade | track | version | update | dump | script";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -167,14 +169,16 @@ async fn main() -> anyhow::Result<()> {
                 println!("  {}", serde_json::to_string(a)?);
             }
             if plan.actions.is_empty() {
-                println!("  everything matches the repo");
+                println!("  nothing to deploy");
             }
+            print_edited(&plan.edited);
             if cmd == "deploy" {
-                for r in fleet::apply(&cfg, plan.actions).await? {
+                for r in fleet::apply(&cfg, plan.actions, &plan.stamps).await? {
                     println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, serde_json::to_string(&r.action)?, r.message);
                 }
             }
         }
+        "promote" => promote(&cfg, &invs).await?,
         "dump" => {
             let out = serde_json::json!({
                 "setup": harness_manager_lib::setup_info(&cfg),
@@ -284,9 +288,85 @@ async fn upstream(cfg: &Config, cmd: &str, args: &[String]) -> anyhow::Result<()
         for w in &plan.warnings {
             println!("warning: {w}");
         }
-        for r in fleet::apply(cfg, plan.actions).await? {
+        print_edited(&plan.edited);
+        for r in fleet::apply(cfg, plan.actions, &plan.stamps).await? {
             println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, serde_json::to_string(&r.action)?, r.message);
         }
+    }
+    Ok(())
+}
+
+/// Copies a deploy leaves alone because they were edited on their machine.
+fn print_edited(edited: &[fleet::Edited]) {
+    for e in edited {
+        let why = match (&e.deployed, e.repo_changed) {
+            (None, _) => "differs from the repo, no deploy record",
+            (Some(_), true) => "edited on the machine, and the repo changed too",
+            (Some(_), false) => "edited on the machine",
+        };
+        println!("  skipped {} on {}:{}: {why} (`hm promote {} {}:{}` to make it the repo version)", e.skill, e.machine, e.location, e.skill, e.machine, e.location);
+    }
+}
+
+/// `hm promote <skill> <machine>[:<location>]`: copy that copy into the repo (keeping the
+/// repo's target machines), commit it, and deploy it to every other copy.
+async fn promote(cfg: &Config, invs: &[harness_manager_lib::scan::Inventory]) -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [skill, at] = args.as_slice() else {
+        anyhow::bail!("usage: hm promote <skill> <machine>[:<location>]");
+    };
+    let f = cfg.fleet_info().ok_or_else(|| anyhow::anyhow!("no [fleet] repository configured"))?;
+    let (machine, location) = match at.split_once(':') {
+        Some((m, l)) => (m, Some(l)),
+        None => (at.as_str(), None),
+    };
+    let inv = invs.iter().find(|i| i.machine == machine).ok_or_else(|| anyhow::anyhow!("{machine} was not scanned"))?;
+    let repo = invs
+        .iter()
+        .find(|i| i.machine == f.machine)
+        .and_then(|i| i.skills.iter().find(|s| s.location == harness::FLEET && &s.name == skill))
+        .ok_or_else(|| anyhow::anyhow!("{skill} is not in the fleet repository"))?;
+    let copies: Vec<_> = inv
+        .skills
+        .iter()
+        .filter(|s| &s.name == skill && s.location != harness::FLEET && location.is_none_or(|l| l == s.location))
+        .collect();
+    let mut trees: Vec<&str> = copies.iter().map(|c| c.tree_sha.as_str()).collect();
+    trees.sort();
+    trees.dedup();
+    let src = match (copies.first(), trees.len()) {
+        (None, _) => anyhow::bail!("{machine} has no copy of {skill}{}", location.map(|l| format!(" in {l}")).unwrap_or_default()),
+        (Some(c), 1) => c,
+        _ => anyhow::bail!(
+            "{machine} has differing copies of {skill}; name one: {}",
+            copies.iter().map(|c| format!("{machine}:{}", c.location)).collect::<Vec<_>>().join(", ")
+        ),
+    };
+    if src.tree_sha == repo.tree_sha {
+        println!("{machine}:{} already matches the repo; deploying it.", src.location);
+    } else {
+        let before = fleet::status(cfg, false).await?;
+        if !before.changes.is_empty() {
+            anyhow::bail!("the repo's skills folder has uncommitted changes; commit or discard them first");
+        }
+        let targets = repo.frontmatter.as_ref().and_then(|fm| fm.machines.clone()).unwrap_or_default();
+        match fleet::add(cfg, machine, &src.location, skill, Some(&targets), Some(&repo.tree_sha)).await? {
+            harness_manager_lib::ops::WriteOutcome::Ok { .. } => {}
+            harness_manager_lib::ops::WriteOutcome::Conflict { .. } => anyhow::bail!("the repo copy changed since the scan; run it again"),
+        }
+        commit(cfg, &before, &format!("Update {skill} from {machine}")).await?;
+    }
+    let (invs, errs) = harness_manager_lib::scan_all(cfg).await;
+    for e in errs {
+        eprintln!("ERROR {e}");
+    }
+    let plan = fleet::plan(cfg, &invs, Some(skill))?;
+    for w in &plan.warnings {
+        println!("warning: {w}");
+    }
+    print_edited(&plan.edited);
+    for r in fleet::apply(cfg, plan.actions, &plan.stamps).await? {
+        println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, serde_json::to_string(&r.action)?, r.message);
     }
     Ok(())
 }

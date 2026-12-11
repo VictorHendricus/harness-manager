@@ -155,17 +155,83 @@ async fn scan_edit_conflict_and_sync() {
     let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
     let removes: Vec<_> = plan.actions.iter().filter(|a| matches!(a, fleet::Action::Remove { .. })).collect();
     assert_eq!(removes.len(), 1, "{:?}", plan.actions);
-    assert!(plan.actions.iter().any(|a| matches!(a,
-        fleet::Action::Install { skill, location, expected: Some(_), .. } if skill == "demo" && location == "claude-skills")));
+    assert!(!plan.actions.iter().any(|a| matches!(a, fleet::Action::Install { skill, .. } if skill == "demo")));
     assert!(!plan.actions.iter().any(|a| matches!(a, fleet::Action::Install { skill, .. } if skill == "elsewhere")));
+    // The demo copies differ and were never deployed: left alone unless overwritten.
+    let mut locs: Vec<&str> = plan.edited.iter().map(|e| e.location.as_str()).collect();
+    locs.sort();
+    assert_eq!(locs, ["agents-skills", "claude-skills"], "{:?}", plan.edited);
+    assert!(plan.edited.iter().all(|e| e.skill == "demo" && e.deployed.is_none() && !e.repo_changed));
+    let mut actions = plan.actions.clone();
+    for e in &plan.edited {
+        actions.push(fleet::Action::Install {
+            skill: "demo".into(),
+            machine: "local".into(),
+            location: e.location.clone(),
+            expected: Some(e.tree.clone()),
+            reason: fleet::Reason::Overwrite,
+        });
+    }
 
-    let results = fleet::apply(&cfg, plan.actions).await.unwrap();
+    let results = fleet::apply(&cfg, actions, &plan.stamps).await.unwrap();
     assert!(results.iter().all(|r| r.ok), "{results:?}");
     assert!(!home.join(".claude/skills/elsewhere").exists());
     assert_eq!(fs::read_to_string(home.join(".claude/skills/demo/SKILL.md")).unwrap(), "---\nname: demo\ndescription: repo\n---\nrepo\n");
     let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let repo_demo = inv.skills.iter().find(|s| s.name == "demo" && s.location == "fleet").unwrap().tree_sha.clone();
+    let copy = inv.skills.iter().find(|s| s.name == "demo" && s.location == "claude-skills").unwrap();
+    assert_eq!(copy.deployed.as_deref(), Some(repo_demo.as_str()), "deploy records the version");
     let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
-    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+    assert!(plan.actions.is_empty() && plan.edited.is_empty(), "{:?} {:?}", plan.actions, plan.edited);
+
+    // The repo moves on: the deployed copy is just old, so it is updated.
+    let demo_md = repo.join("skills/demo/SKILL.md");
+    fs::write(&demo_md, "---\nname: demo\ndescription: repo\n---\nrepo v2\n").unwrap();
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
+    assert!(plan.edited.is_empty(), "{:?}", plan.edited);
+    let updates = plan.actions.iter().filter(|a| matches!(a,
+        fleet::Action::Install { skill, expected: Some(_), reason: fleet::Reason::Repo, .. } if skill == "demo")).count();
+    assert_eq!(updates, 2, "{:?}", plan.actions);
+    fs::write(&demo_md, "---\nname: demo\ndescription: repo\n---\nrepo\n").unwrap();
+
+    // Edited on the machine: never in the actions; adopting it previews no other change
+    // here (it is the only copy), and a repo change on top is flagged.
+    let machine_md = home.join(".claude/skills/demo/SKILL.md");
+    fs::write(&machine_md, "---\nname: demo\ndescription: repo\n---\nmachine edit\n").unwrap();
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
+    assert!(!plan.actions.iter().any(|a| matches!(a, fleet::Action::Install { skill, .. } if skill == "demo")), "{:?}", plan.actions);
+    let [e] = plan.edited.as_slice() else { panic!("{:?}", plan.edited) };
+    assert!(e.deployed.is_some() && !e.repo_changed, "{e:?}");
+    // Adopting it would update the other, untouched copy on this machine.
+    assert_eq!(e.adopt, [fleet::Action::Install {
+        skill: "demo".into(),
+        machine: "local".into(),
+        location: "agents-skills".into(),
+        expected: Some(e.repo_tree.clone()),
+        reason: fleet::Reason::Repo,
+    }]);
+    fs::write(&demo_md, "---\nname: demo\ndescription: repo\n---\nrepo v3\n").unwrap();
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
+    let [e] = plan.edited.as_slice() else { panic!("{:?}", plan.edited) };
+    assert!(e.repo_changed, "{e:?}");
+
+    // Adopt the machine edit: it becomes the repo version, and the copy counts as deployed.
+    let r = fleet::add(&cfg, "local", "claude-skills", "demo", None, Some(&e.repo_tree)).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Ok { .. }), "{r:?}");
+    assert!(fs::read_to_string(&demo_md).unwrap().contains("machine edit"));
+    assert!(!repo.join("skills/demo/.hm-deployed").exists(), "the stamp never travels into the repo");
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap();
+    assert!(plan.edited.is_empty(), "{:?}", plan.edited);
+    assert_eq!(plan.stamps.len(), 1, "{:?}", plan.stamps);
+    fleet::apply(&cfg, plan.actions, &plan.stamps).await.unwrap();
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    assert!(fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap().stamps.is_empty());
+    git(&["add", "-A", "skills/demo"]);
+    git(&["commit", "-qm", "adopt"]);
 
     // Add a machine-local skill to the fleet, restricted to this machine.
     fs::create_dir_all(home.join(".codex/skills/local-one")).unwrap();
