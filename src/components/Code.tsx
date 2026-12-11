@@ -1,11 +1,20 @@
 import { useEffect, useRef } from "react";
 import { EditorView, basicSetup } from "codemirror";
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { markdown } from "@codemirror/lang-markdown";
 import { MergeView } from "@codemirror/merge";
 import { oneDark } from "@codemirror/theme-one-dark";
 
-const prefersDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+const theme = new Compartment();
+const colors = () => document.documentElement.dataset.theme === "dark" ? oneDark : [];
+
+function watchTheme(...views: EditorView[]) {
+  const observer = new MutationObserver(() => {
+    for (const view of views) view.dispatch({ effects: theme.reconfigure(colors()) });
+  });
+  observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+  return () => observer.disconnect();
+}
 
 function baseExtensions(readOnly: boolean): Extension[] {
   return [
@@ -14,7 +23,7 @@ function baseExtensions(readOnly: boolean): Extension[] {
     EditorView.lineWrapping,
     EditorState.readOnly.of(readOnly),
     EditorView.editable.of(!readOnly),
-    ...(prefersDark() ? [oneDark] : []),
+    theme.of(colors()),
   ];
 }
 
@@ -41,7 +50,8 @@ export function CodeEditor(props: {
       ],
     });
     if (props.autoFocus) view.focus();
-    return () => view.destroy();
+    const stop = watchTheme(view);
+    return () => { stop(); view.destroy(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -59,7 +69,8 @@ export function DiffView(props: { left: string; right: string }) {
       collapseUnchanged: { margin: 3, minSize: 6 },
       gutter: true,
     });
-    return () => view.destroy();
+    const stop = watchTheme(view.a, view.b);
+    return () => { stop(); view.destroy(); };
   }, [props.left, props.right]);
   return <div className="code diff" ref={host} />;
 }

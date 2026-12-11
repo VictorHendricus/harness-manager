@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type CreateResult, type FleetStatus, type Machine, type Setup, api } from "./api";
-import { FLEET, type ScanState, inventoryOf, skillRows } from "./model";
+import { FLEET, type ScanState, inventoryOf, machineSlot, skillRows } from "./model";
 import { AddMachinesDialog } from "./components/AddMachines";
 import { NewSkillDialog } from "./components/NewSkill";
 import { UpdateBox } from "./components/UpdateBox";
@@ -10,6 +10,17 @@ import { SkillDetail } from "./components/SkillDetail";
 import { type SkillSelection, SkillsMatrix } from "./components/SkillsMatrix";
 
 type View = "skills" | "instructions";
+
+function Glyph({ path }: { path: string }) {
+  return <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>;
+}
+
+function switchTheme() {
+  const root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+  localStorage.setItem("theme", root.dataset.theme);
+}
 
 export default function App() {
   const [setup, setSetup] = useState<Setup | null>(null);
@@ -90,13 +101,13 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!selected || dialog || creatingSkill || addingMachines) return;
+    if (view !== "skills" || !selected || dialog || creatingSkill || addingMachines) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !(e.target as HTMLElement).closest(".cm-editor")) setSelected(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selected, dialog, creatingSkill, addingMachines]);
+  }, [view, selected, dialog, creatingSkill, addingMachines]);
 
   if (setupError) return <div className="fatal">Could not load configuration: {setupError}</div>;
   if (!setup || !fleet) return <div className="fatal muted">Loading…</div>;
@@ -108,15 +119,15 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <span className="logo">HM</span>
+          <span className="logo"><Glyph path="M5 4v16M19 4v16M5 12h14M12 12V6M12 6a2 2 0 1 1 0-4 2 2 0 1 1 0 4" /></span>
           <span>Harness Manager</span>
         </div>
         <nav className="nav-list">
           <button className={view === "skills" ? "nav active" : "nav"} onClick={() => setView("skills")}>
-            Skills <span className="count">{rows.length}</span>
+            <Glyph path="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" /> Skills <span className="count">{rows.length}</span>
           </button>
           <button className={view === "instructions" ? "nav active" : "nav"} onClick={() => setView("instructions")}>
-            Instructions <span className="count">{instrCount}</span>
+            <Glyph path="M5 2h10l4 4v16H5zM9 10h6M9 14h6M9 18h4" /> Instructions <span className="count">{instrCount}</span>
           </button>
         </nav>
         <div className="section-label side-head">
@@ -130,7 +141,7 @@ export default function App() {
           const inv = inventoryOf(s);
           const found = inv ? setup.harnesses.filter((h) => h.binaries.some((b) => inv.binaries[b])) : [];
           return (
-            <div key={m.id} className="machine">
+            <div key={m.id} className={`machine ${machineSlot(setup, m.id)}`}>
               <div className="machine-row">
                 <span className={`dot ${s?.status ?? "loading"}`} title={s?.status} />
                 <span className="machine-name">{m.label}</span>
@@ -162,7 +173,10 @@ export default function App() {
           Rescan all
         </button>
         <div className="sp" />
-        <UpdateBox />
+        <button className="nav" onClick={switchTheme}>
+          <Glyph path="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" /> Switch theme
+        </button>
+        {import.meta.env.VITE_DEV_BUILD ? <small className="muted pad">Development build</small> : <UpdateBox />}
       </aside>
       <main className="main">
         {view === "skills" ? (
@@ -176,9 +190,9 @@ export default function App() {
               fleet={fleet}
               onNew={() => setCreatingSkill(true)}
             />
-            {selected && <div className="scrim" onClick={() => setSelected(null)} />}
             {selected && (
               <SkillDetail
+                key={JSON.stringify(selected)}
                 setup={setup}
                 scans={scans}
                 sel={selected}

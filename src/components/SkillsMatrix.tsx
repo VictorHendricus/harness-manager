@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Setup } from "../api";
 import {
   type CellState,
@@ -56,6 +56,22 @@ export function SkillsMatrix(props: {
   const [bulk, setBulk] = useState<Bulk | null>(null);
   const lastClicked = useRef<string | null>(null);
 
+  const search = useRef<HTMLInputElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    function focusSearch(e: KeyboardEvent) {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || document.querySelector(".modal")) return;
+      if ((e.target as HTMLElement).closest("input,textarea,select,[contenteditable]")) return;
+      e.preventDefault();
+      search.current?.focus();
+    }
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, []);
+  useEffect(() => {
+    scroll.current?.querySelector(".skill-row.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [props.selected]);
+
   const cols = useMemo(() => columns(setup, scans), [setup, scans]);
   const all = useMemo(
     () => skillRows(setup, scans).map((row) => ({ row, sum: rowSummary(setup, row, cols) })),
@@ -110,8 +126,13 @@ export function SkillsMatrix(props: {
 
   return (
     <div className={`matrix-wrap${picked.length ? " has-bulk" : ""}`}>
+      <header className="view-heading">
+        <h1>Skills</h1>
+        <button onClick={() => props.fleet.open({ kind: "stack" })}>Install stack…</button>
+        <button className="primary" onClick={props.onNew}>＋ New skill</button>
+      </header>
       <div className="toolbar">
-        <input className="search" placeholder="Filter skills" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input ref={search} type="search" aria-label="Find a skill" className="search" placeholder="Find a skill   /" value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="chips">
           {(
             [
@@ -129,15 +150,31 @@ export function SkillsMatrix(props: {
             </button>
           ))}
         </div>
-        <div className="sp" />
-        <button onClick={() => props.fleet.open({ kind: "stack" })} title="Install skills from a .skillstack file someone sent you">
-          Install stack…
-        </button>
-        <button className="primary" onClick={props.onNew} title="Write a new skill and choose where to install it">
-          + New skill
-        </button>
       </div>
-      <div className="matrix-scroll">
+      <div className="legend">
+        <span>
+          <span className="s ok">✓</span> matches repo
+        </span>
+        <span>
+          <span className="s outdated">↻</span> older version, deploy updates
+        </span>
+        <span>
+          <span className="s edited">≠</span> edited on machine
+        </span>
+        <span>
+          <span className="s missing">+</span> missing, deploy installs
+        </span>
+        <span>
+          <span className="s stray">−</span> not targeted, deploy removes
+        </span>
+        <span>
+          <span className="na-swatch" /> not for this machine
+        </span>
+        <span>
+          <span className="s local" /> installed, untracked
+        </span>
+      </div>
+      <div ref={scroll} className="matrix-scroll">
         <table className="matrix">
           <colgroup>
             <col className="name-col" />
@@ -211,29 +248,6 @@ export function SkillsMatrix(props: {
         {shown.length === 0 && (
           <div className="empty">{filter === "attention" && !query ? "Everything matches the repo." : "No skills match."}</div>
         )}
-        <div className="legend">
-          <span>
-            <span className="s ok">✓</span> matches repo
-          </span>
-          <span>
-            <span className="s outdated">↻</span> older version, deploy updates
-          </span>
-          <span>
-            <span className="s edited">≠</span> edited on machine
-          </span>
-          <span>
-            <span className="s missing">+</span> missing, deploy installs
-          </span>
-          <span>
-            <span className="s stray">−</span> not targeted, deploy removes
-          </span>
-          <span>
-            <span className="na-swatch" /> not for this machine
-          </span>
-          <span>
-            <span className="s local" /> installed, untracked
-          </span>
-        </div>
       </div>
       {picked.length > 0 && (
         <div className="bulk-bar" role="toolbar" aria-label="Selected skills">
@@ -278,7 +292,8 @@ function Row(props: {
   const isSel = selected?.name === row.name;
   const isChecked = props.checked.has(row.name);
   const machines = [...new Set(row.copies.filter((c) => c.copy.location !== FLEET).map((c) => c.machine))];
-  const home = row.repo ?? row.copies.find((c) => c.copy.location !== FLEET) ?? row.copies[0];
+  const changed = row.repo && row.copies.find((c) => c.copy.tree_sha !== row.repo!.copy.tree_sha);
+  const home = changed ?? row.repo ?? row.copies.find((c) => c.copy.location !== FLEET) ?? row.copies[0];
   const single = row.targets?.length === 1 ? setup.machines.find((m) => m.id === row.targets![0].toLowerCase() || m.label.toLowerCase() === row.targets![0].toLowerCase()) : undefined;
 
   return (

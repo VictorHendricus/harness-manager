@@ -46,9 +46,12 @@ export function SkillDetail(props: {
 }) {
   const { setup, scans, sel } = props;
   const row = useMemo(() => skillRows(setup, scans).find((r) => r.name === sel.name), [setup, scans, sel.name]);
-  const [tab, setTab] = useState<Tab>("preview");
   const [deleting, setDeleting] = useState(false);
   const current = row?.copies.find((c) => c.machine === sel.machine && c.copy.location === sel.location);
+
+  const [tab, setTab] = useState<Tab>(() =>
+    row?.repo && current && current.copy.tree_sha !== row.repo.copy.tree_sha ? "compare" : "preview");
+  const [expanded, setExpanded] = useState(false);
 
   if (!row || !current) {
     return (
@@ -68,13 +71,14 @@ export function SkillDetail(props: {
   const others = row.copies.filter((c) => c !== current);
 
   return (
-    <aside className="drawer">
+    <aside className={expanded ? "drawer expanded" : "drawer"}>
       <div className="drawer-head">
         <div className="min0">
           <h2>{copy.name}</h2>
           {copy.frontmatter?.description && <p className="description">{copy.frontmatter.description}</p>}
         </div>
         <div className="drawer-actions">
+          <button onClick={() => setExpanded(!expanded)}>{expanded ? "Show matrix" : "Expand"}</button>
           <button className="icon danger-icon" onClick={() => setDeleting(true)} title="Delete this skill…" aria-label="Delete skill">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.6 9h6.8L12 4M6.8 6.5v4M9.2 6.5v4" />
