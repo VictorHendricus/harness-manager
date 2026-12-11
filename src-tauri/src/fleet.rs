@@ -6,6 +6,9 @@
 //!
 //! Deploying makes every machine match: targeted machines get the repo version in a
 //! skills folder each installed harness reads, untargeted machines lose their copies.
+//! Each deployed copy records the version it got (a stamp, see [`ops::STAMP`]), so a
+//! copy edited on its machine afterwards is told apart from one the repo moved past,
+//! and is never overwritten unless the user says so.
 
 use crate::config::{Config, FleetInfo};
 use crate::harness::{self, FLEET, LocationKind};
@@ -245,14 +248,63 @@ pub async fn set_targets(cfg: &Config, skill: &str, targets: &[String]) -> Resul
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     /// Copy the repo version to `machine`/`location`. `expected` = current tree (None = new).
-    Install { skill: String, machine: String, location: String, expected: Option<String> },
+    Install {
+        skill: String,
+        machine: String,
+        location: String,
+        expected: Option<String>,
+        #[serde(default)]
+        reason: Reason,
+    },
     /// Delete the copy at `machine`/`location` (the skill is not meant for that machine).
     Remove { skill: String, machine: String, location: String, expected: String },
+}
+
+/// Why an existing copy is replaced.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// New copy, or the repo changed since this copy was deployed.
+    #[default]
+    Repo,
+    /// The copy was edited on the machine and the user chose to replace it.
+    Overwrite,
+}
+
+/// A copy edited on its machine since it was deployed. Deploying leaves it alone unless
+/// the user overwrites it or adopts it as the new repo version.
+#[derive(Debug, Clone, Serialize)]
+pub struct Edited {
+    pub skill: String,
+    pub machine: String,
+    pub location: String,
+    pub tree: String,
+    /// Repo version last deployed here (None: deployed before stamps existed, or copied
+    /// by hand, so it is unknown whether it was edited or is just old).
+    pub deployed: Option<String>,
+    pub repo_tree: String,
+    /// The repo also changed since this copy was deployed: either choice drops edits.
+    pub repo_changed: bool,
+    /// The repo skill's target machines, to keep when this copy becomes the repo version.
+    pub targets: Option<Vec<String>>,
+    /// What deploying would do for this skill if this copy were the repo version.
+    pub adopt: Vec<Action>,
+}
+
+/// A copy that matches the repo but does not record it yet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Stamp {
+    pub skill: String,
+    pub machine: String,
+    pub location: String,
+    pub tree: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Plan {
     pub actions: Vec<Action>,
+    pub edited: Vec<Edited>,
+    pub stamps: Vec<Stamp>,
     pub warnings: Vec<String>,
 }
 
@@ -264,12 +316,22 @@ pub fn targets_machine(targets: Option<&Vec<String>>, machine: &str, label: &str
 }
 
 /// Harnesses installed on a machine (binary or app bundle found).
-fn installed_harnesses<'a>(inv: &Inventory, infos: &'a [harness::HarnessInfo], _locs: &[harness::Location]) -> Vec<&'a harness::HarnessInfo> {
+fn installed_harnesses<'a>(inv: &Inventory, infos: &'a [harness::HarnessInfo]) -> Vec<&'a harness::HarnessInfo> {
     infos.iter().filter(|h| crate::scan::installed(inv, h)).collect()
 }
 
 /// Work out what deploying would change. `only` limits the plan to one skill.
 pub fn plan(cfg: &Config, invs: &[Inventory], only: Option<&str>) -> Result<Plan> {
+    let mut p = plan_with(cfg, invs, only, None)?;
+    for e in &mut p.edited {
+        e.adopt = plan_with(cfg, invs, Some(&e.skill), Some(&e.tree))?.actions;
+    }
+    Ok(p)
+}
+
+/// [`plan`] without the adopt previews. `repo_tree` stands in for the repo version's
+/// tree (with `only`), to preview making another copy the repo version.
+fn plan_with(cfg: &Config, invs: &[Inventory], only: Option<&str>, repo_tree: Option<&str>) -> Result<Plan> {
     let f = info(cfg)?;
     let mut warnings = Vec::new();
     let Some(fleet_inv) = invs.iter().find(|i| i.machine == f.machine) else {
@@ -289,19 +351,19 @@ pub fn plan(cfg: &Config, invs: &[Inventory], only: Option<&str>) -> Result<Plan
     let locs = harness::locations();
     let infos = harness::harness_infos();
     let mut actions = Vec::new();
+    let mut edited = Vec::new();
+    let mut stamps = Vec::new();
 
     for m in &cfg.machines {
         let Some(inv) = invs.iter().find(|i| i.machine == m.id) else {
             warnings.push(format!("{} was not scanned; skipped", m.display()));
             continue;
         };
-        let harnesses = installed_harnesses(inv, &infos, &locs);
+        let harnesses = installed_harnesses(inv, &infos);
         for r in &repo {
-            let targeted = targets_machine(
-                r.frontmatter.as_ref().and_then(|fm| fm.machines.as_ref()),
-                &m.id,
-                m.display(),
-            );
+            let targets = r.frontmatter.as_ref().and_then(|fm| fm.machines.as_ref());
+            let targeted = targets_machine(targets, &m.id, m.display());
+            let want = repo_tree.unwrap_or(&r.tree_sha);
             // Copies harnesses can see, deduplicated by resolved folder; links into the
             // repo itself are already in sync.
             let mut seen = HashSet::new();
@@ -332,12 +394,35 @@ pub fn plan(cfg: &Config, invs: &[Inventory], only: Option<&str>) -> Result<Plan
                 .map(|s| s.location.clone())
                 .collect();
             for c in &copies {
-                if c.tree_sha != r.tree_sha {
+                if c.tree_sha == want {
+                    if c.deployed.as_deref() != Some(want) {
+                        stamps.push(Stamp {
+                            skill: r.name.clone(),
+                            machine: m.id.clone(),
+                            location: c.location.clone(),
+                            tree: c.tree_sha.clone(),
+                        });
+                    }
+                } else if c.deployed.as_deref() == Some(c.tree_sha.as_str()) {
+                    // Still the version deployed here: the repo moved on.
                     actions.push(Action::Install {
                         skill: r.name.clone(),
                         machine: m.id.clone(),
                         location: c.location.clone(),
                         expected: Some(c.tree_sha.clone()),
+                        reason: Reason::Repo,
+                    });
+                } else {
+                    edited.push(Edited {
+                        skill: r.name.clone(),
+                        machine: m.id.clone(),
+                        location: c.location.clone(),
+                        tree: c.tree_sha.clone(),
+                        deployed: c.deployed.clone(),
+                        repo_tree: want.to_string(),
+                        repo_changed: c.deployed.as_deref().is_some_and(|d| d != want),
+                        targets: targets.cloned(),
+                        adopt: Vec::new(),
                     });
                 }
             }
@@ -357,11 +442,12 @@ pub fn plan(cfg: &Config, invs: &[Inventory], only: Option<&str>) -> Result<Plan
                     machine: m.id.clone(),
                     location: target.to_string(),
                     expected: None,
+                    reason: Reason::Repo,
                 });
             }
         }
     }
-    Ok(Plan { actions, warnings })
+    Ok(Plan { actions, edited, stamps, warnings })
 }
 
 #[derive(Debug, Serialize)]
@@ -371,14 +457,14 @@ pub struct ActionResult {
     pub message: String,
 }
 
-/// Run planned actions. Each one re-checks the target's hash, so a stale plan fails
-/// per action instead of overwriting newer work.
-pub async fn apply(cfg: &Config, actions: Vec<Action>) -> Result<Vec<ActionResult>> {
+/// Run planned actions, then record `stamps`. Each action re-checks the target's hash,
+/// so a stale plan fails per action instead of overwriting newer work.
+pub async fn apply(cfg: &Config, actions: Vec<Action>, stamps: &[Stamp]) -> Result<Vec<ActionResult>> {
     let f = info(cfg)?;
     let mut results = Vec::new();
     for a in actions {
         let r = match &a {
-            Action::Install { skill, machine, location, expected } => {
+            Action::Install { skill, machine, location, expected, .. } => {
                 ops::sync_skill(cfg, &f.machine, FLEET, skill, machine, location, expected.as_deref()).await
             }
             Action::Remove { skill, machine, location, expected } => {
@@ -394,5 +480,16 @@ pub async fn apply(cfg: &Config, actions: Vec<Action>) -> Result<Vec<ActionResul
         };
         results.push(ActionResult { action: a, ok, message });
     }
+    write_stamps(cfg, stamps).await;
     Ok(results)
+}
+
+/// Record copies that already match the repo as deployed. Bookkeeping only: a machine
+/// that cannot be reached just keeps showing its copies as unrecorded.
+pub async fn write_stamps(cfg: &Config, stamps: &[Stamp]) {
+    let mut by_machine: std::collections::BTreeMap<&str, Vec<_>> = Default::default();
+    for s in stamps {
+        by_machine.entry(&s.machine).or_default().push((s.location.clone(), s.skill.clone(), s.tree.clone()));
+    }
+    futures::future::join_all(by_machine.iter().map(|(m, items)| ops::stamp_skills(cfg, m, items))).await;
 }

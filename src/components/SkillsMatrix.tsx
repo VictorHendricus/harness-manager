@@ -29,10 +29,11 @@ export interface SkillSelection {
 type Filter = "all" | "attention" | "local";
 type Bulk = "add" | "remove" | "share";
 
-const MARK: Record<CellState, string> = { ok: "✓", edited: "≠", missing: "+", stray: "−", na: "", local: "", empty: "" };
+const MARK: Record<CellState, string> = { ok: "✓", outdated: "↻", edited: "≠", missing: "+", stray: "−", na: "", local: "", empty: "" };
 const CELL_TITLE: Record<CellState, string> = {
   ok: "Matches the repo",
-  edited: "Edited on this machine: differs from the repo",
+  outdated: "An older repo version: Deploy updates it",
+  edited: "Edited on this machine: Deploy leaves it alone until you choose",
   missing: "Missing: Deploy installs it",
   stray: "Installed, but the skill does not target this machine: Deploy removes it",
   na: "Not for this machine",
@@ -213,6 +214,9 @@ export function SkillsMatrix(props: {
         <div className="legend">
           <span>
             <span className="s ok">✓</span> matches repo
+          </span>
+          <span>
+            <span className="s outdated">↻</span> older version, deploy updates
           </span>
           <span>
             <span className="s edited">≠</span> edited on machine

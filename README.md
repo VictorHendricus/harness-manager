@@ -156,18 +156,25 @@ A skill targets machines through its frontmatter, `metadata.machines: [server]` 
 comma-separated strings). No targets means every machine. Machines match by id or label, case-insensitively.
 
 The Skills view compares every installed copy with the repo copy:
-✓ matches · ≠ edited on the machine · + missing (Deploy installs it) · − installed on a machine the skill
-does not target (Deploy removes it) · hatched: not for this machine · dot: installed but not in the repo.
+✓ matches · ↻ an older repo version (Deploy updates it) · ≠ edited on the machine (Deploy leaves it alone) ·
+\+ missing (Deploy installs it) · − installed on a machine the skill does not target (Deploy removes it) ·
+hatched: not for this machine · dot: installed but not in the repo.
+
+Each deploy writes a `.hm-deployed` file into the skill folder with the version it installed. That is how an
+edit made on a machine (by you or an agent) is told apart from a copy the repo has moved past. Copies deployed
+before this existed have no record, so the first time they differ they show as edited.
 
 - **Deploy…** scans every machine and shows a plan (install / update / remove) to confirm. Each installed harness
   that cannot already see the skill gets it in its own skills folder. Every write is backed up first.
+  Copies edited on a machine are listed separately, set to **Keep**. Pick **Use everywhere** to make that copy
+  the repo version (committed, then deployed to the other copies), or **Overwrite** to replace it.
 - **Add to fleet** copies a local-only skill into the repo with the chosen targets, then commits, pushes and deploys.
-- On an edited copy: **Pull into repo** (that version becomes the repo version, then commit & deploy) or
-  **Reset to repo**.
+- On an edited copy: **Use this version everywhere…** (the Deploy dialog, preset to that copy) or **Reset to repo**.
 - **Commit…** shows the diff and commits only the skills folder. **Pull** / **Push** appear when the checkout is
   behind or ahead of its upstream.
 
-CLI: `hm fleet` (status + dry-run plan), `hm deploy [skill]` (apply the plan).
+CLI: `hm fleet` (status + dry-run plan), `hm deploy [skill]` (apply the plan; edited copies are skipped and
+listed), `hm promote <skill> <machine>[:<location>]` (make that copy the repo version, commit, deploy).
 
 ## Installing skills from skills.sh
 

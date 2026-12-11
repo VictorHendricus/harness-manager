@@ -167,11 +167,13 @@ export function targetsMachine(targets: string[] | null, m: Machine) {
 
 /**
  * State of one matrix cell relative to the fleet repo.
- * ok: matches the repo · edited: differs · missing: will be installed on deploy ·
+ * ok: matches the repo · outdated: an older repo version, deploy updates it ·
+ * edited: changed on the machine since it was deployed (or never deployed), deploy
+ * leaves it alone · missing: will be installed on deploy ·
  * stray: present on a machine the skill does not target (removed on deploy) ·
  * na: not targeted, absent · local: untracked skill present · empty: untracked, absent.
  */
-export type CellState = "ok" | "edited" | "missing" | "stray" | "na" | "local" | "empty";
+export type CellState = "ok" | "outdated" | "edited" | "missing" | "stray" | "na" | "local" | "empty";
 
 export interface FleetCell {
   state: CellState;
@@ -188,7 +190,14 @@ export function fleetCell(setup: Setup, row: SkillRow, col: Column): FleetCell {
   if (!targeted) return { state: copies.length ? "stray" : "na", copies };
   if (copies.length === 0) return { state: "missing", copies };
   const sha = row.repo.copy.tree_sha;
-  return { state: copies.every((c) => c.copy.tree_sha === sha) ? "ok" : "edited", copies };
+  const differing = copies.filter((c) => c.copy.tree_sha !== sha);
+  if (differing.length === 0) return { state: "ok", copies };
+  return { state: differing.some(isEdited) ? "edited" : "outdated", copies };
+}
+
+/** A copy changed on its machine since it was deployed (or with no deploy record). */
+export function isEdited(c: CopyRef) {
+  return c.copy.deployed !== c.copy.tree_sha;
 }
 
 export type RowStatus = "ok" | "warn" | "local";
@@ -203,14 +212,15 @@ export interface RowSummary {
 export function rowSummary(setup: Setup, row: SkillRow, cols: Column[]): RowSummary {
   const cells = cols.map((c) => fleetCell(setup, row, c));
   if (!row.repo) return { status: "local", cells, issues: [] };
-  const by: Record<"edited" | "missing" | "stray", string[]> = { edited: [], missing: [], stray: [] };
+  const by: Record<"edited" | "outdated" | "missing" | "stray", string[]> = { edited: [], outdated: [], missing: [], stray: [] };
   cells.forEach((cell, i) => {
-    if (cell.state !== "edited" && cell.state !== "missing" && cell.state !== "stray") return;
+    if (cell.state !== "edited" && cell.state !== "outdated" && cell.state !== "missing" && cell.state !== "stray") return;
     const col = cols[i];
     by[cell.state].push(`${machineLabel(setup, col.machine)} ${SHORT_HARNESS[col.harness.id] ?? col.harness.name}`);
   });
   const issues: string[] = [];
   if (by.edited.length) issues.push(`edited on ${compactByMachine(by.edited)}`);
+  if (by.outdated.length) issues.push(`outdated on ${compactByMachine(by.outdated)}`);
   if (by.missing.length) issues.push(`missing on ${compactByMachine(by.missing)}`);
   if (by.stray.length) issues.push(`not targeted but installed on ${compactByMachine(by.stray)}`);
   return { status: issues.length ? "warn" : "ok", cells, issues };

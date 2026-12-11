@@ -7,7 +7,8 @@
 //! - `B binary path`                       detected executable (empty path = not found)
 //! - `L loc exists`                        location existence (0/1)
 //! - `I loc path sha mtime size b64`       instructions file
-//! - `S loc dir real md_sha tree_sha mtime nfiles b64`  skill folder with its SKILL.md
+//! - `S loc dir real md_sha tree_sha mtime nfiles deployed b64`  skill folder with its SKILL.md
+//!   (`deployed`: the tree hash in its `.hm-deployed` stamp, empty when none)
 //! - `X loc path b64`                      `*-managed-skills.json` manifest
 
 use crate::config::{Config, MachineConfig};
@@ -57,6 +58,9 @@ pub struct SkillCopy {
     pub tree_sha: String,
     pub mtime: i64,
     pub file_count: u32,
+    /// Tree hash recorded in the folder's deploy stamp ([`crate::ops::STAMP`]): the repo
+    /// version last deployed here. A copy whose tree differs from it was edited on the machine.
+    pub deployed: Option<String>,
     pub content: String,
     pub frontmatter: Option<Frontmatter>,
     pub managed_by: Option<String>,
@@ -113,7 +117,7 @@ if [ -d "$d" ]; then
   for s in "$d"/*/; do
     s=${{s%/}}; [ -f "$s/SKILL.md" ] || continue
     r=""; [ -L "$s" ] && r=$(readlink -f "$s" 2>/dev/null || readlink "$s")
-    printf 'S\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' {id} "$s" "$r" "$(sha < "$s/SKILL.md")" "$(tree "$s")" "$(mt "$s/SKILL.md")" "$(cd "$s" && find . -type f ! -path '*/.*' | wc -l | tr -d ' ')" "$(b64 < "$s/SKILL.md")"
+    printf 'S\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' {id} "$s" "$r" "$(sha < "$s/SKILL.md")" "$(tree "$s")" "$(mt "$s/SKILL.md")" "$(cd "$s" && find . -type f ! -path '*/.*' | wc -l | tr -d ' ')" "$(head -n1 "$s/.hm-deployed" 2>/dev/null | tr -dc '0-9a-f')" "$(b64 < "$s/SKILL.md")"
   done
   for m in "$d"/.*-managed-skills.json; do [ -f "$m" ] && printf 'X\t%s\t%s\t%s\n' {id} "$m" "$(b64 < "$m")"; done
 else printf 'L\t%s\t0\n' {id}; fi
@@ -170,7 +174,7 @@ pub fn parse(machine: &str, out: &str, elapsed: Duration) -> Inventory {
                     lints,
                 });
             }
-            ["S", loc, dir, real, md_sha, tree_sha, mtime, nfiles, b64] => {
+            ["S", loc, dir, real, md_sha, tree_sha, mtime, nfiles, deployed, b64] => {
                 let content = decode(b64);
                 let name = dir.rsplit('/').next().unwrap_or(dir).to_string();
                 let frontmatter = skill::parse_frontmatter(&content);
@@ -184,6 +188,7 @@ pub fn parse(machine: &str, out: &str, elapsed: Duration) -> Inventory {
                     tree_sha: tree_sha.to_string(),
                     mtime: mtime.parse().unwrap_or(0),
                     file_count: nfiles.parse().unwrap_or(0),
+                    deployed: Some(deployed.to_string()).filter(|d| !d.is_empty()),
                     content,
                     frontmatter,
                     managed_by: None,

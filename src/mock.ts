@@ -20,6 +20,7 @@ export async function installMockIfBrowser() {
     skills: { name: string; location: string; tree_sha: string }[];
   };
   const inventories: MockInv[] = fx.inventories;
+  markDeployed(fx);
   const MOCK_HOSTS = ["ovh-vps", "build-box", "old-nas"];
   mockIPC(async (cmd, args) => {
     const a = args as Record<string, string>;
@@ -146,21 +147,39 @@ export async function installMockIfBrowser() {
         return { ok: true, message: "diff --git a/skills/demo/SKILL.md b/skills/demo/SKILL.md\n@@ -1,3 +1,3 @@\n-old line\n+new line\n context" };
       case "fleet_plan": {
         await delay(500);
-        // Mock plan: compare each machine's copies with the repo copy by tree hash.
+        // Mock plan: like the real one, deploy stamps tell outdated copies from edited ones.
+        type C = { name: string; location: string; tree_sha: string; deployed?: string | null };
         const fleetMachine = fx.setup.fleet?.machine;
         const repoInv = fx.inventories.find((i: { machine: string }) => i.machine === fleetMachine);
         const actions: unknown[] = [];
-        for (const repo of repoInv?.skills.filter((s: { location: string }) => s.location === "fleet") ?? []) {
+        const edited: Record<string, unknown>[] = [];
+        const stamps: unknown[] = [];
+        const install = (skill: string, machine: string, c: C) => ({ kind: "install", skill, machine, location: c.location, expected: c.tree_sha, reason: "repo" });
+        for (const repo of (repoInv?.skills ?? []).filter((s: C) => s.location === "fleet") as (C & { frontmatter: { machines: string[] | null } | null })[]) {
           if (a.only && repo.name !== a.only) continue;
-          for (const inv of fx.inventories) {
-            for (const c of inv.skills) {
-              if (c.name !== repo.name || c.location === "fleet" || c.tree_sha === repo.tree_sha) continue;
-              actions.push({ kind: "install", skill: c.name, machine: inv.machine, location: c.location, expected: c.tree_sha });
-            }
+          const all: [string, C][] = fx.inventories.flatMap((inv: { machine: string; skills: C[] }) =>
+            inv.skills.filter((c) => c.name === repo.name && c.location !== "fleet").map((c) => [inv.machine, c] as [string, C]),
+          );
+          for (const [machine, c] of all) {
+            if (c.tree_sha === repo.tree_sha) {
+              if (c.deployed !== c.tree_sha) stamps.push({ skill: c.name, machine, location: c.location, tree: c.tree_sha });
+            } else if (c.deployed === c.tree_sha) actions.push(install(c.name, machine, c));
+            else
+              edited.push({
+                skill: c.name, machine, location: c.location, tree: c.tree_sha, deployed: c.deployed ?? null,
+                repo_tree: repo.tree_sha, repo_changed: !!c.deployed && c.deployed !== repo.tree_sha,
+                targets: repo.frontmatter?.machines ?? null,
+                adopt: all
+                  .filter(([m, o]) => !(m === machine && o.location === c.location) && o.tree_sha !== c.tree_sha && o.deployed === o.tree_sha)
+                  .map(([m, o]) => install(c.name, m, o)),
+              });
           }
         }
-        return { actions, warnings: [] };
+        return { actions, edited, stamps, warnings: [] };
       }
+      case "fleet_add":
+        await delay(400);
+        return { status: "ok", sha: "", backup: null };
       case "fleet_apply":
         await delay(600);
         return (args as { actions: unknown[] }).actions.map((action) => ({ action, ok: true, message: "ok" }));
@@ -281,4 +300,21 @@ export async function installMockIfBrowser() {
         return { status: "ok", sha: "mock", backup: "~/.local/state/harness-manager/backups/mock" };
     }
   });
+}
+
+/**
+ * Fixtures from older builds have no deploy stamps: give differing copies a mix of
+ * states (outdated / edited / edited while the repo also changed) to exercise the UI.
+ */
+function markDeployed(fx: { setup: { fleet?: { machine: string } | null }; inventories: { machine: string; skills: { name: string; location: string; tree_sha: string; deployed?: string | null }[] }[] }) {
+  const repoInv = fx.inventories.find((i) => i.machine === fx.setup.fleet?.machine);
+  const repoTree = new Map((repoInv?.skills ?? []).filter((s) => s.location === "fleet").map((s) => [s.name, s.tree_sha]));
+  let n = 0;
+  for (const inv of fx.inventories)
+    for (const c of inv.skills) {
+      if (c.location === "fleet" || c.deployed !== undefined) continue;
+      const repo = repoTree.get(c.name);
+      if (!repo || c.tree_sha === repo) c.deployed = c.tree_sha;
+      else c.deployed = [repo, c.tree_sha, "0".repeat(64)][n++ % 3];
+    }
 }

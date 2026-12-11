@@ -6,6 +6,7 @@ import {
   type SkillRow,
   copyKey,
   harnessNames,
+  isEdited,
   locationLabel,
   machineLabel,
   skillDirs,
@@ -121,8 +122,10 @@ export function SkillDetail(props: {
                     <span className="s repo" title="The repo copy">R</span>
                   ) : c.copy.tree_sha === row.repo.copy.tree_sha ? (
                     <span className="s ok" title="Matches the repo">✓</span>
+                  ) : isEdited(c) ? (
+                    <span className="s edited" title="Edited on this machine: differs from the repo">≠</span>
                   ) : (
-                    <span className="s edited" title="Differs from the repo">≠</span>
+                    <span className="s outdated" title="An older repo version: Deploy updates it">↻</span>
                   )
                 ) : (
                   <VariantChip v={row.variants.get(c.copy.tree_sha) ?? 0} />
@@ -442,23 +445,8 @@ function FleetPanel(props: { row: SkillRow; cur: CopyRef; ctx: FleetCtx; onCompa
   const isRepo = cur.copy.location === FLEET && cur.machine === fleetMachine;
   const same = cur.copy.tree_sha === repo.copy.tree_sha;
 
-  const pullIntoRepo = () =>
-    step("pull", async () => {
-      const r = await api.fleetAdd({
-        srcMachine: cur.machine,
-        srcLocation: cur.copy.location,
-        skill: row.name,
-        targets: row.targets ?? [],
-        expectedTree: repo.copy.tree_sha,
-      });
-      if (r.status === "conflict") {
-        setMsg({ ok: false, text: "The repo copy changed since the last scan. Rescan and try again." });
-        return;
-      }
-      await ctx.rescan(fleetMachine);
-      await ctx.refresh();
-      ctx.open({ kind: "commit", message: `Update ${row.name} from ${machineLabel(setup, cur.machine)}`, deployOnly: row.name });
-    });
+  // Copy, commit and deploy in one confirmed step (the deploy dialog, preset to adopt this copy).
+  const useEverywhere = () => ctx.open({ kind: "deploy", only: row.name, adopt: { machine: cur.machine, location: cur.copy.location } });
 
   const resetToRepo = () =>
     step("reset", async () => {
@@ -529,6 +517,15 @@ function FleetPanel(props: { row: SkillRow; cur: CopyRef; ctx: FleetCtx; onCompa
           <span>
             <span className="s ok">✓</span> Matches the repo.
           </span>
+        ) : !isEdited(cur) ? (
+          <>
+            <span>
+              <span className="s outdated">↻</span> An older repo version: Deploy updates it.
+            </span>
+            <button className="link" onClick={props.onCompare}>
+              Compare
+            </button>
+          </>
         ) : (
           <>
             <span>
@@ -538,8 +535,8 @@ function FleetPanel(props: { row: SkillRow; cur: CopyRef; ctx: FleetCtx; onCompa
               Compare
             </button>
             <div className="sp" />
-            <button disabled={busy !== null} onClick={pullIntoRepo} title="Copy this version into the repo, then commit and deploy it everywhere">
-              {busy === "pull" ? "Pulling…" : "Pull into repo…"}
+            <button className="primary" disabled={busy !== null} onClick={useEverywhere} title="Make this copy the repo version, commit it, and deploy it to every machine">
+              Use this version everywhere…
             </button>
             {armed ? (
               <>
