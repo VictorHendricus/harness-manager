@@ -233,8 +233,9 @@ scripts/release.sh 0.3.0          # stable: every installed app offers it
 scripts/release.sh 0.3.0-beta.1   # pre-release: only apps with prereleases = true
 ```
 
-The script bumps the version in `package.json`, `tauri.conf.json` and `Cargo.toml`, commits, tags `v<version>`, pushes,
-and creates the GitHub Release with notes generated from the commits since the previous release. Publishing the release
+`main` only accepts merged PRs, so a release takes two runs of the same command. The first run bumps the version in
+`package.json`, `tauri.conf.json` and `Cargo.toml` on a branch and opens a PR; merge it and `git pull`. The second run
+tags `v<version>` and creates the GitHub Release with notes generated from the commits since the previous release. Publishing the release
 starts the `release` workflow, which builds the Linux and macOS archives and attaches them to it (about 10 minutes);
 until then the app falls back to building from source.
 
