@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { type ActionResult, type CopyRef, type FleetAction, type FleetPlan, type FleetStatus, type Setup, api } from "../api";
 import { RegistryDialog } from "./Registry";
 import { InstallStackDialog } from "./Stack";
@@ -129,11 +129,13 @@ export function Modal(props: {
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  closeDisabled?: boolean;
   wide?: boolean;
   /** Width in px, capped at the window. */
   width?: number;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   // What had focus before the dialog opened, read on the first render (before a
   // field inside it autofocuses), to hand focus back on close.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
@@ -146,12 +148,12 @@ export function Modal(props: {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && isTop()) {
         e.stopPropagation();
-        props.onClose();
+        if (!props.closeDisabled) props.onClose();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [props.onClose]);
+  }, [props.onClose, props.closeDisabled]);
   // Keep keyboard focus inside the dialog, so nothing behind it can be used
   // while it is open (a batch still running could otherwise be unmounted).
   useEffect(() => {
@@ -170,18 +172,19 @@ export function Modal(props: {
     };
   }, []);
   return (
-    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+    <div className="modal-scrim" onMouseDown={(e) => !props.closeDisabled && e.target === e.currentTarget && props.onClose()}>
       <div
         className={props.wide ? "modal wide" : "modal"}
         style={props.width ? { width: `min(${props.width}px, 100%)` } : undefined}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         ref={box}
         tabIndex={-1}
       >
         <div className="modal-head">
-          <h3>{props.title}</h3>
-          <button className="icon" onClick={props.onClose} aria-label="Close">
+          <h3 id={titleId}>{props.title}</h3>
+          <button className="icon" disabled={props.closeDisabled} onClick={props.onClose} aria-label="Close">
             ✕
           </button>
         </div>

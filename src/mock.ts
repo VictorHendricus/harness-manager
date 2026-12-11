@@ -4,6 +4,7 @@
  * Writes are simulated. The fixture holds real file contents, so it is gitignored.
  */
 import { mockIPC } from "@tauri-apps/api/mocks";
+import type { InstructionFile, Location } from "./api";
 
 export async function installMockIfBrowser() {
   if ("__TAURI_INTERNALS__" in window) return;
@@ -14,7 +15,8 @@ export async function installMockIfBrowser() {
   type MockInv = {
     machine: string;
     hostname: string;
-    instructions?: { location: string }[];
+    locations: Record<string, boolean>;
+    instructions?: InstructionFile[];
     skills: { name: string; location: string; tree_sha: string }[];
   };
   const inventories: MockInv[] = fx.inventories;
@@ -92,17 +94,43 @@ export async function installMockIfBrowser() {
         if (inv) inv.skills = inv.skills.filter((s) => !(s.name === a.skill && s.location === a.location));
         return { status: "ok", sha: "", backup: "~/.local/state/harness-manager/backups/mock" };
       }
+      case "write_instructions": {
+        await delay(300);
+        const inv = inventories.find((i) => i.machine === a.machine);
+        const location = (fx.setup.locations as Location[]).find((l) => l.id === a.location && l.kind === "instructions");
+        if (!inv || !location) throw "Invalid instruction file destination";
+        const instructions = (inv.instructions ??= []);
+        const existing = instructions.find((f) => f.location === a.location);
+        if ((existing?.sha ?? null) !== a.expected) return { status: "conflict", current: existing?.sha ?? "" };
+        const sha = crypto.randomUUID();
+        const file: InstructionFile = {
+          location: location.id,
+          path: existing?.path ?? `/home/mock/${location.home_rel}`,
+          sha,
+          mtime: Math.floor(Date.now() / 1000),
+          size: new TextEncoder().encode(a.content).byteLength,
+          content: a.content,
+          lints: [],
+        };
+        if (existing) Object.assign(existing, file);
+        else instructions.push(file);
+        inv.locations[location.id] = true;
+        return { status: "ok", sha, backup: null };
+      }
       case "remove_instructions": {
         await delay(300);
         const inv = inventories.find((i) => i.machine === a.machine);
-        if (inv?.instructions) inv.instructions = inv.instructions.filter((f) => f.location !== a.location);
+        if (inv?.instructions) {
+          inv.instructions = inv.instructions.filter((f) => f.location !== a.location);
+          inv.locations[a.location] = false;
+        }
         return { status: "ok", sha: "", backup: "~/.local/state/harness-manager/backups/mock" };
       }
       case "scan_machine": {
         await delay(300);
         const inv = fx.inventories.find((i: { machine: string }) => i.machine === a.machine);
         if (!inv) throw `ssh connection failed: ${a.machine} unreachable (mock)`;
-        return inv;
+        return structuredClone(inv);
       }
       case "skill_files":
         await delay(150);

@@ -72,6 +72,37 @@ async fn scan_edit_conflict_and_sync() {
     let r = ops::remove_instructions(&cfg, "local", "codex-agents-md", &new_agents_sha).await.unwrap();
     assert!(matches!(r, WriteOutcome::Conflict { .. }));
 
+    // Two creates for the same missing file must leave exactly one winner.
+    let (a, b) = tokio::join!(
+        ops::write_instructions(&cfg, "local", "codex-agents-md", "# first\n", None),
+        ops::write_instructions(&cfg, "local", "codex-agents-md", "# second\n", None)
+    );
+    let expected = match (a.unwrap(), b.unwrap()) {
+        (WriteOutcome::Ok { backup: None, .. }, WriteOutcome::Conflict { .. }) => "# first\n",
+        (WriteOutcome::Conflict { .. }, WriteOutcome::Ok { backup: None, .. }) => "# second\n",
+        outcomes => panic!("{outcomes:?}"),
+    };
+    assert_eq!(fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap(), expected);
+
+    // A dangling symlink is also an occupied destination.
+    let override_path = home.join(".codex/AGENTS.override.md");
+    let missing_path = home.join("missing.md");
+    std::os::unix::fs::symlink(&missing_path, &override_path).unwrap();
+    let r = ops::write_instructions(&cfg, "local", "codex-agents-override-md", "", None).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Conflict { .. }));
+    assert_eq!(fs::read_link(&override_path).unwrap(), missing_path);
+    assert!(!missing_path.exists());
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    assert!(inv.locations["codex-agents-override-md"]);
+    assert!(!inv.instructions.iter().any(|f| f.location == "codex-agents-override-md"));
+
+    fs::remove_file(override_path).unwrap();
+    let r = ops::write_instructions(&cfg, "local", "codex-agents-override-md", "", None).await.unwrap();
+    assert!(matches!(r, WriteOutcome::Ok { backup: None, .. }));
+    let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
+    let new_file = inv.instructions.iter().find(|f| f.location == "codex-agents-override-md").unwrap();
+    assert!(new_file.content.is_empty());
+
     // Sync to a location where the skill is missing (creates it, including the parent dir).
     let r = ops::sync_skill(&cfg, "local", "claude-skills", "demo", "local", "agents-skills", None).await.unwrap();
     assert!(matches!(r, WriteOutcome::Ok { .. }), "{r:?}");
