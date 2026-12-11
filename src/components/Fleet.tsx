@@ -357,7 +357,7 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; adopt?: { mac
       .then((p) => {
         setPlan(p);
         const pre = props.adopt && p.edited.find((e) => e.machine === props.adopt!.machine && e.location === props.adopt!.location);
-        if (pre) {
+        if (pre && !(ctx.status?.changes.length ?? 0)) {
           setChoices({ [keyOf(pre)]: "adopt" });
           setDiffs(new Set([keyOf(pre)]));
         }
@@ -413,6 +413,7 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; adopt?: { mac
       let actions = rows.map((r) => r.action);
       let stamps = plan.stamps;
       if (adopting.length) {
+        if (uncommitted) throw new Error("The repo has uncommitted changes. Commit or discard them before using a machine's version.");
         for (const e of adopting) {
           setBusy(`Copying ${e.skill}…`);
           const r = await api.fleetAdd({ srcMachine: e.machine, srcLocation: e.location, skill: e.skill, targets: e.targets ?? [], expectedTree: e.repo_tree });
@@ -427,8 +428,8 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; adopt?: { mac
         await ctx.rescan(setup.fleet!.machine);
         setBusy("Planning…");
         const next = await api.fleetPlan(only);
-        const over = new Set(edited.filter((e) => choiceOf(e) === "overwrite").map(keyOf));
-        actions = [...next.actions, ...next.edited.filter((e) => over.has(keyOf(e))).map(overwriteOf)];
+        // Overwrites keep the tree the user approved, so a copy edited again meanwhile conflicts instead of being lost.
+        actions = [...next.actions, ...edited.filter((e) => choiceOf(e) === "overwrite").map(overwriteOf)];
         stamps = next.stamps;
       }
       setBusy("Applying…");
