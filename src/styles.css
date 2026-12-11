@@ -261,6 +261,7 @@ col.h-col { width: 72px; }
 }
 .s.ok { color: var(--accent); background: color-mix(in oklab, var(--accent) 16%, transparent); }
 .s.edited { color: var(--warn); background: color-mix(in oklab, var(--warn) 20%, transparent); }
+.s.outdated { color: var(--muted); background: var(--sunken); font-size: 12px; }
 .s.missing { color: var(--err); border: 1.5px dashed var(--err); }
 .s.stray { color: var(--err); background: var(--err-soft); }
 .s.local { width: 9px; height: 9px; background: var(--muted); }
@@ -446,7 +447,8 @@ button.link:hover { text-decoration: underline; }
 .diff-text > div { padding: 0 12px; white-space: pre; }
 .diff-text .a { background: color-mix(in oklab, var(--accent) 16%, transparent); }
 .diff-text .d { background: color-mix(in oklab, var(--err) 14%, transparent); }
-.diff-text .h { color: var(--mc0); }
+.diff-text .h { color: var(--mc0); background: none; border-radius: 0; font-size: inherit; font-weight: inherit; display: block; padding: 0 12px; }
+.diff-text .h::before { content: none; }
 .diff-text .f { font-weight: 700; margin-top: 8px; }
 .diff-text .m { color: var(--muted); }
 .plan-machine { border: 1px solid var(--border); border-left: 3px solid var(--mc); border-radius: var(--radius); }
@@ -455,6 +457,31 @@ button.link:hover { text-decoration: underline; }
 .plan-skill { font-weight: 500; }
 .verb { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
 .v-install { color: var(--accent); } .v-update { color: var(--warn); } .v-remove { color: var(--err); }
+.plan-why { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+/* Copies edited on a machine (deploy dialog) */
+.edited-box { border: 1px solid color-mix(in oklab, var(--warn) 45%, transparent); border-radius: var(--radius); background: color-mix(in oklab, var(--warn-soft) 55%, transparent); flex: none; }
+.edited-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+.edited-head > span:nth-child(2) { flex: 1 1 300px; }
+.edited-head b { font-weight: 600; }
+.edited-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; padding: 8px 10px;
+  background: var(--panel); border-top: 1px solid color-mix(in oklab, var(--warn) 25%, transparent);
+}
+.edited-row:last-child { border-radius: 0 0 var(--radius) var(--radius); }
+.edited-who { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.edited-machine { font-weight: 600; color: var(--mc); font-size: 12px; }
+.edited-sub { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.edited-sub:empty { display: none; }
+.edited-diff { grid-column: 1 / -1; max-height: 280px; min-height: 0; }
+.edited-hint { grid-column: 1 / -1; font-size: 12px; padding: 6px 8px; border-radius: var(--radius); }
+.edited-hint.ok { background: var(--accent-soft); color: var(--accent); }
+.edited-hint.warn { background: var(--warn-soft); color: var(--warn); }
+.edited-hint.muted { background: var(--sunken); color: var(--muted); }
+.segmented.choice .seg { font-size: 12px; padding: 3px 10px; }
+.segmented.choice .seg.active.c-adopt { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.segmented.choice .seg.active.c-overwrite { background: var(--err-soft); color: var(--err); font-weight: 600; }
+.segmented.choice .seg.active.c-keep { font-weight: 600; }
+@media (max-width: 640px) { .edited-row { grid-template-columns: 1fr; } }
 
 /* variant letters (untracked skills, Copy to… tab) */
 .mark-none { color: var(--faint); }

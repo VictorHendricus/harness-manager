@@ -60,11 +60,37 @@ export interface GitResult {
 }
 
 export type FleetAction =
-  | { kind: "install"; skill: string; machine: string; location: string; expected: string | null }
+  | { kind: "install"; skill: string; machine: string; location: string; expected: string | null; reason?: "repo" | "overwrite" }
   | { kind: "remove"; skill: string; machine: string; location: string; expected: string };
+
+/** A copy edited on its machine since it was deployed: deploy leaves it alone. */
+export interface EditedCopy {
+  skill: string;
+  machine: string;
+  location: string;
+  tree: string;
+  /** Repo version last deployed there; null = no deploy record. */
+  deployed: string | null;
+  repo_tree: string;
+  /** The repo also changed since this copy was deployed. */
+  repo_changed: boolean;
+  targets: string[] | null;
+  /** What deploying would do for this skill if this copy became the repo version. */
+  adopt: FleetAction[];
+}
+
+export interface FleetStamp {
+  skill: string;
+  machine: string;
+  location: string;
+  tree: string;
+}
 
 export interface FleetPlan {
   actions: FleetAction[];
+  edited: EditedCopy[];
+  /** Copies that match the repo but do not record it yet; written on apply. */
+  stamps: FleetStamp[];
   warnings: string[];
 }
 
@@ -105,6 +131,8 @@ export interface SkillCopy {
   tree_sha: string;
   mtime: number;
   file_count: number;
+  /** Repo version last deployed into this folder (its deploy stamp), if any. */
+  deployed?: string | null;
   content: string;
   frontmatter: Frontmatter | null;
   managed_by: string | null;
@@ -202,7 +230,7 @@ export const api = {
   }) => invoke<WriteOutcome>("fleet_add", args),
   fleetSetTargets: (skill: string, targets: string[]) => invoke<WriteOutcome>("fleet_set_targets", { skill, targets }),
   fleetPlan: (only: string | null) => invoke<FleetPlan>("fleet_plan", { only }),
-  fleetApply: (actions: FleetAction[]) => invoke<ActionResult[]>("fleet_apply", { actions }),
+  fleetApply: (actions: FleetAction[], stamps: FleetStamp[] = []) => invoke<ActionResult[]>("fleet_apply", { actions, stamps }),
   updateCheck: () => invoke<UpdateInfo>("update_check"),
   updateInstall: (tag: string) => invoke<{ ok: boolean; log: string }>("update_install", { tag }),
   updateRelaunch: () => invoke<void>("update_relaunch"),

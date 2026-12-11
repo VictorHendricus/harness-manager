@@ -1,9 +1,10 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { type ActionResult, type CopyRef, type FleetAction, type FleetPlan, type FleetStatus, type Setup, api } from "../api";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ActionResult, type CopyRef, type EditedCopy, type FleetAction, type FleetPlan, type FleetStatus, type Setup, api } from "../api";
 import { RegistryDialog } from "./Registry";
 import { InstallStackDialog } from "./Stack";
 import { TrackDialog, UpdatesDialog } from "./Upstream";
-import { FLEET, type ScanState, type SkillRow, harnessNames, locationLabel, machineLabel, machineSlot } from "../model";
+import { FLEET, type ScanState, type SkillRow, harnessNames, inventoryOf, locationLabel, machineLabel, machineSlot } from "../model";
+import { lineDiff } from "../lineDiff";
 
 /** Fleet state and actions shared by the bar, the matrix and the drawer. */
 export interface FleetCtx {
@@ -20,7 +21,7 @@ export interface FleetCtx {
 
 export type FleetDialog =
   | { kind: "commit"; message?: string; deployOnly?: string | null }
-  | { kind: "deploy"; only: string | null }
+  | { kind: "deploy"; only: string | null; adopt?: { machine: string; location: string } }
   | { kind: "add"; from: CopyRef; row: SkillRow }
   | { kind: "registry"; source?: string; only?: string }
   | { kind: "updates" }
@@ -198,7 +199,7 @@ export function Modal(props: {
 export function FleetDialogHost({ ctx, dialog, onClose }: { ctx: FleetCtx; dialog: FleetDialog | null; onClose: () => void }) {
   if (!dialog) return null;
   if (dialog.kind === "commit") return <CommitDialog key="commit" ctx={ctx} {...dialog} onClose={onClose} />;
-  if (dialog.kind === "deploy") return <DeployDialog key={`deploy-${dialog.only}`} ctx={ctx} only={dialog.only} onClose={onClose} />;
+  if (dialog.kind === "deploy") return <DeployDialog key={`deploy-${dialog.only}`} ctx={ctx} only={dialog.only} adopt={dialog.adopt} onClose={onClose} />;
   if (dialog.kind === "stack") return <InstallStackDialog setup={ctx.setup} scans={ctx.scans} fleet={ctx} onClose={onClose} />;
   if (dialog.kind === "registry") return <RegistryDialog ctx={ctx} source={dialog.source} only={dialog.only} onClose={onClose} />;
   if (dialog.kind === "updates") return <UpdatesDialog ctx={ctx} onClose={onClose} />;
@@ -324,58 +325,144 @@ export function DiffText({ text }: { text: string }) {
 
 /* ---------------- deploy ---------------- */
 
-function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () => void }) {
+/** What to do with a copy edited on its machine. Keep is the default: deploy never overwrites edits on its own. */
+type Choice = "keep" | "adopt" | "overwrite";
+type CopyAt = { skill: string; machine: string; location: string };
+const keyOf = (x: CopyAt) => `${x.machine}\u0000${x.location}\u0000${x.skill}`;
+const overwriteOf = (e: EditedCopy): FleetAction => ({
+  kind: "install",
+  skill: e.skill,
+  machine: e.machine,
+  location: e.location,
+  expected: e.tree,
+  reason: "overwrite",
+});
+
+function DeployDialog(props: { ctx: FleetCtx; only: string | null; adopt?: { machine: string; location: string }; onClose: () => void }) {
   const { ctx, only } = props;
   const { setup } = ctx;
   const [plan, setPlan] = useState<FleetPlan | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [results, setResults] = useState<ActionResult[] | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [choices, setChoices] = useState<Record<string, Choice>>({});
+  const [diffs, setDiffs] = useState<Set<string>>(new Set());
+  const [message, setMessage] = useState<string | null>(null);
+  const [push, setPush] = useState(!!ctx.status?.upstream);
 
   useEffect(() => {
     api
       .fleetPlan(only)
-      .then(setPlan)
+      .then((p) => {
+        setPlan(p);
+        const pre = props.adopt && p.edited.find((e) => e.machine === props.adopt!.machine && e.location === props.adopt!.location);
+        if (pre) {
+          setChoices({ [keyOf(pre)]: "adopt" });
+          setDiffs(new Set([keyOf(pre)]));
+        }
+        // Copies that already match the repo just get their deploy record; nothing else to apply.
+        if (p.actions.length === 0 && p.stamps.length > 0) api.fleetApply([], p.stamps).catch(() => {});
+      })
       .catch((e) => setErr(String(e)));
   }, [only]);
 
+  const edited = plan?.edited ?? [];
+  const choiceOf = (e: EditedCopy): Choice => choices[keyOf(e)] ?? "keep";
+  const choose = (e: EditedCopy, c: Choice) =>
+    setChoices((prev) => {
+      const next = { ...prev, [keyOf(e)]: c };
+      // One version per skill can become the repo version.
+      if (c === "adopt") for (const o of edited) if (o !== e && o.skill === e.skill && next[keyOf(o)] === "adopt") next[keyOf(o)] = "keep";
+      return next;
+    });
+  const adopting = edited.filter((e) => choiceOf(e) === "adopt");
+  const adoptedSkills = new Set(adopting.map((e) => e.skill));
+  const uncommitted = ctx.status?.changes.length ?? 0;
+
+  // The plan as it will run: adopted skills deploy the adopted version instead.
+  type Row = { action: FleetAction; why: string };
+  const why = (a: FleetAction) =>
+    a.kind === "remove" ? "not targeted" : a.reason === "overwrite" ? "replaces the edit" : a.expected ? "repo changed" : "new";
+  const rows: Row[] = results
+    ? results.map((r) => ({ action: r.action, why: why(r.action) }))
+    : [
+        ...(plan?.actions ?? []).filter((a) => !adoptedSkills.has(a.skill)).map((a) => ({ action: a, why: why(a) })),
+        ...adopting.flatMap((e) =>
+          e.adopt.map((a) => ({ action: a, why: a.kind === "remove" ? "not targeted" : `from ${machineLabel(setup, e.machine)}` })),
+        ),
+        ...edited.filter((e) => choiceOf(e) === "overwrite").map((e) => ({ action: overwriteOf(e), why: "replaces the edit" })),
+      ];
+  const byMachine = new Map<string, Row[]>();
+  for (const r of rows) {
+    if (!byMachine.has(r.action.machine)) byMachine.set(r.action.machine, []);
+    byMachine.get(r.action.machine)!.push(r);
+  }
+  const removes = rows.filter((r) => r.action.kind === "remove").length;
+  const failed = results?.filter((r) => !r.ok).length ?? 0;
+  const defaultMessage = adopting.length
+    ? `Update ${adopting.map((e) => e.skill).join(", ")} from ${[...new Set(adopting.map((e) => machineLabel(setup, e.machine)))].join(", ")}`
+    : "";
+  const commitMessage = message ?? defaultMessage;
+
   async function apply() {
     if (!plan) return;
-    setBusy(true);
+    setBusy("Applying…");
     setErr(null);
     try {
-      const r = await api.fleetApply(plan.actions);
+      let actions = rows.map((r) => r.action);
+      let stamps = plan.stamps;
+      if (adopting.length) {
+        for (const e of adopting) {
+          setBusy(`Copying ${e.skill}…`);
+          const r = await api.fleetAdd({ srcMachine: e.machine, srcLocation: e.location, skill: e.skill, targets: e.targets ?? [], expectedTree: e.repo_tree });
+          if (r.status === "conflict") throw new Error(`The repo copy of ${e.skill} changed since the plan was made. Close and deploy again.`);
+        }
+        setBusy("Committing…");
+        const c = await api.fleetCommit(commitMessage, push);
+        await ctx.refresh();
+        // A failed push still committed: deploy, and say so.
+        if (!c.ok && !c.message.startsWith("Committed")) throw new Error(`Copied into the repo, but the commit failed: ${c.message}`);
+        if (!c.ok) setNote(c.message);
+        await ctx.rescan(setup.fleet!.machine);
+        setBusy("Planning…");
+        const next = await api.fleetPlan(only);
+        const over = new Set(edited.filter((e) => choiceOf(e) === "overwrite").map(keyOf));
+        actions = [...next.actions, ...next.edited.filter((e) => over.has(keyOf(e))).map(overwriteOf)];
+        stamps = next.stamps;
+      }
+      setBusy("Applying…");
+      const r = await api.fleetApply(actions, stamps);
       setResults(r);
-      const machines = [...new Set(plan.actions.map((a) => a.machine))];
-      await Promise.all(machines.map((m) => ctx.rescan(m)));
+      const machines = new Set([...r.map((x) => x.action.machine), ...stamps.map((x) => x.machine)]);
+      await Promise.all([...machines].map((m) => ctx.rescan(m)));
     } catch (e) {
-      setErr(String(e));
+      setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
-  const actions = plan?.actions ?? [];
-  const byMachine = new Map<string, FleetAction[]>();
-  for (const a of actions) {
-    if (!byMachine.has(a.machine)) byMachine.set(a.machine, []);
-    byMachine.get(a.machine)!.push(a);
-  }
-  const removes = actions.filter((a) => a.kind === "remove").length;
-  const uncommitted = ctx.status?.changes.length ?? 0;
-  const failed = results?.filter((r) => !r.ok).length ?? 0;
-
+  const adoptTitle = props.adopt && only && (
+    <>
+      Use {machineLabel(setup, props.adopt.machine)}’s <span className="mono">{only}</span> everywhere
+    </>
+  );
+  const unrecorded = edited.filter((e) => e.deployed === null);
+  const canApply = rows.length > 0 || adopting.length > 0;
   return (
     <Modal
       wide
-      title={only ? <>Deploy <span className="mono">{only}</span></> : "Deploy the repo to machines"}
+      title={adoptTitle || (only ? <>Deploy <span className="mono">{only}</span></> : "Deploy the repo to machines")}
       onClose={props.onClose}
+      closeDisabled={busy !== null}
       footer={
         results ? (
           <>
             <span className={`status ${failed ? "err" : "ok"}`}>
-              {failed ? `${failed} of ${results.length} failed` : `All ${results.length} changes applied`}
+              {failed ? `${failed} of ${results.length} failed` : results.length ? `All ${results.length} changes applied` : "Done"}
             </span>
+            {note && <span className="status err small ellipsis" title={note}>{note}</span>}
             <div className="sp" />
             <button className="primary" onClick={props.onClose}>
               Close
@@ -383,11 +470,24 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
           </>
         ) : (
           <>
+            {adopting.length > 0 && (
+              <label className="check">
+                <input type="checkbox" checked={push} disabled={!ctx.status?.upstream} onChange={(e) => setPush(e.target.checked)} />
+                Push the commit
+              </label>
+            )}
             {err && <span className="status err small ellipsis" title={err}>{err}</span>}
             <div className="sp" />
-            <button onClick={props.onClose}>Cancel</button>
-            <button className={removes ? "danger" : "primary"} disabled={busy || actions.length === 0} onClick={apply}>
-              {busy ? "Applying…" : `Apply ${actions.length} change${actions.length === 1 ? "" : "s"}`}
+            <button onClick={props.onClose} disabled={busy !== null}>Cancel</button>
+            <button
+              className={removes ? "danger" : "primary"}
+              disabled={busy !== null || !canApply || (adopting.length > 0 && !commitMessage.trim())}
+              onClick={apply}
+            >
+              {busy ??
+                (adopting.length
+                  ? `Commit ${adopting.length} skill${adopting.length === 1 ? "" : "s"} & apply ${rows.length} change${rows.length === 1 ? "" : "s"}`
+                  : `Apply ${rows.length} change${rows.length === 1 ? "" : "s"}`)}
             </button>
           </>
         )
@@ -405,8 +505,50 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
           {w}
         </div>
       ))}
-      {plan && actions.length === 0 && <p className="muted">Every machine already matches the repo. Nothing to do.</p>}
-      {plan && actions.length > 0 && (
+      {edited.length > 0 && !results && (
+        <section className="edited-box">
+          <div className="edited-head">
+            <span className="s edited">≠</span>
+            <span>
+              <b>
+                {edited.length} cop{edited.length === 1 ? "y was" : "ies were"} edited on a machine
+              </b>{" "}
+              <span className="muted">since the last deploy. {edited.length === 1 ? "It is" : "They are"} left alone unless you pick something else.</span>
+            </span>
+            {unrecorded.length > 1 && (
+              <button className="link small" onClick={() => setChoices((prev) => ({ ...prev, ...Object.fromEntries(unrecorded.map((e) => [keyOf(e), "overwrite" as Choice])) }))}>
+                Overwrite the {unrecorded.length} without a deploy record
+              </button>
+            )}
+          </div>
+          {edited.map((e) => (
+            <EditedRow
+              key={keyOf(e)}
+              ctx={ctx}
+              e={e}
+              choice={choiceOf(e)}
+              onChoose={(c) => choose(e, c)}
+              adoptBlocked={uncommitted > 0 ? "Commit or discard the repo's uncommitted changes first" : null}
+              showDiff={diffs.has(keyOf(e))}
+              onToggleDiff={() =>
+                setDiffs((prev) => {
+                  const next = new Set(prev);
+                  if (!next.delete(keyOf(e))) next.add(keyOf(e));
+                  return next;
+                })
+              }
+            />
+          ))}
+        </section>
+      )}
+      {adopting.length > 0 && !results && (
+        <>
+          <div className="field-label">Commit message</div>
+          <input className="text-input" value={commitMessage} onChange={(e) => setMessage(e.target.value)} />
+        </>
+      )}
+      {plan && rows.length === 0 && edited.length === 0 && !results && <p className="muted">Every machine already matches the repo. Nothing to do.</p>}
+      {plan && rows.length > 0 && !results && (
         <p className="muted small">
           Writes back up the previous version to <code>~/.local/state/harness-manager/backups/</code>.
           {removes > 0 && <> {removes} cop{removes === 1 ? "y is" : "ies are"} on machines the skill does not target and will be removed.</>}
@@ -415,25 +557,132 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
       {[...byMachine.entries()].map(([m, list]) => (
         <section key={m} className={`plan-machine ${machineSlot(setup, m)}`}>
           <div className="plan-machine-head">{machineLabel(setup, m)}</div>
-          {list.map((a) => {
-            const key = `${a.kind}:${a.skill}:${a.location}`;
-            const res = results?.find((r) => r.action.machine === m && r.action.skill === a.skill && r.action.location === a.location && r.action.kind === a.kind);
+          {list.map(({ action: a, why }, i) => {
+            const res = results?.[rows.findIndex((r) => r.action === a)];
             const loc = setup.locations.find((l) => l.id === a.location);
             const verb = a.kind === "remove" ? "remove" : a.expected ? "update" : "install";
             return (
-              <div key={key} className="plan-row">
+              <div key={`${keyOf(a)}:${a.kind}:${i}`} className="plan-row">
                 <span className={`verb v-${verb}`}>{verb}</span>
                 <span className="plan-skill">{a.skill}</span>
                 <span className="mono muted ellipsis" title={loc ? `Read by ${harnessNames(setup, loc)}` : undefined}>
                   {locationLabel(setup, a.location)}
                 </span>
-                {res && <span className={`status small ${res.ok ? "ok" : "err"}`} title={res.message}>{res.ok ? "done" : res.message}</span>}
+                {res ? (
+                  <span className={`status small ${res.ok ? "ok" : "err"}`} title={res.message}>{res.ok ? "done" : res.message}</span>
+                ) : (
+                  <span className="plan-why">{why}</span>
+                )}
               </div>
             );
           })}
         </section>
       ))}
     </Modal>
+  );
+}
+
+function EditedRow(props: {
+  ctx: FleetCtx;
+  e: EditedCopy;
+  choice: Choice;
+  onChoose: (c: Choice) => void;
+  adoptBlocked: string | null;
+  showDiff: boolean;
+  onToggleDiff: () => void;
+}) {
+  const { ctx, e, choice } = props;
+  const { setup } = ctx;
+  const repo = ctx.repo[e.skill]?.copy;
+  const copy = inventoryOf(ctx.scans[e.machine])?.skills.find((s) => s.name === e.skill && s.location === e.location);
+  const diff = useMemo(() => (repo && copy ? lineDiff(repo.content, copy.content) : null), [repo?.content, copy?.content]);
+  const sameMd = repo && copy && repo.md_sha === copy.md_sha;
+  const others = e.adopt.length;
+  const opts: [Choice, string][] = [
+    ["keep", "Keep"],
+    ["adopt", "Use everywhere"],
+    ["overwrite", "Overwrite"],
+  ];
+  return (
+    <div className="edited-row">
+      <div className="edited-who">
+        <span className="plan-skill">{e.skill}</span>
+        <span className={`edited-machine ${machineSlot(setup, e.machine)}`}>{machineLabel(setup, e.machine)}</span>
+        <span className="mono muted ellipsis">{locationLabel(setup, e.location)}</span>
+        {e.deployed === null ? (
+          <span className="tag">no deploy record</span>
+        ) : e.repo_changed ? (
+          <span className="tag err">edited here and in repo</span>
+        ) : (
+          <span className="tag warn">edited on machine</span>
+        )}
+      </div>
+      <div className="segmented choice" role="radiogroup" aria-label={`${e.skill} on ${machineLabel(setup, e.machine)}`}>
+        {opts.map(([c, label]) => (
+          <button
+            key={c}
+            role="radio"
+            aria-checked={choice === c}
+            className={`seg${choice === c ? ` active c-${c}` : ""}`}
+            disabled={c === "adopt" && !!props.adoptBlocked}
+            title={c === "adopt" ? (props.adoptBlocked ?? "Make this copy the repo version, commit it and deploy it to the other copies") : c === "overwrite" ? "Replace this copy with the repo version (backed up first)" : "Leave this copy as it is"}
+            onClick={() => props.onChoose(c)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="edited-sub">
+        {diff && (diff.added || diff.removed) ? (
+          <>
+            <button className="link" onClick={props.onToggleDiff}>
+              {props.showDiff ? "Hide diff" : "Show diff"}
+            </button>
+            <span className="sync-counts">
+              <span className="a">+{diff.added}</span> <span className="d">−{diff.removed}</span>
+            </span>
+            <span className="muted small">SKILL.md vs repo</span>
+          </>
+        ) : sameMd ? (
+          <span className="muted small">SKILL.md matches the repo; other files in the folder differ.</span>
+        ) : null}
+      </div>
+      {props.showDiff && diff && (diff.added > 0 || diff.removed > 0) && (
+        <pre className="diff-text edited-diff">
+          {diff.hunks.flatMap((h, i) => [
+            <div key={`${i}h`} className="h">
+              {h.header}
+            </div>,
+            ...h.lines.map((l, k) => (
+              <div key={`${i}.${k}`} className={l.op === "+" ? "a" : l.op === "-" ? "d" : undefined}>
+                {l.op}
+                {l.text}
+              </div>
+            )),
+          ])}
+        </pre>
+      )}
+      {choice === "adopt" && (
+        <div className={`edited-hint ${e.repo_changed ? "warn" : "ok"}`}>
+          {e.repo_changed
+            ? "The repo copy also changed since this was deployed. Using this version drops those repo changes. "
+            : ""}
+          This version goes into the repo and is committed, then{" "}
+          {others ? `deployed to the ${others === 1 ? "other copy" : `${others} other copies`} below.` : "kept as is: no other copy needs it."}
+        </div>
+      )}
+      {choice === "overwrite" && <div className="edited-hint warn">The edit on {machineLabel(setup, e.machine)} is replaced by the repo version. The old folder is backed up first.</div>}
+      {choice === "keep" && e.repo_changed && (
+        <div className="edited-hint warn">
+          The repo copy also changed since it was deployed here, so either choice drops one side’s edits. Merge them by hand in Compare if you need both.
+        </div>
+      )}
+      {choice === "keep" && e.deployed === null && (
+        <div className="edited-hint muted">
+          No deploy record: this may be an edit, or a copy from before harness-manager recorded what it deployed.
+        </div>
+      )}
+    </div>
   );
 }
 
