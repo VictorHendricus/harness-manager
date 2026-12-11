@@ -22,6 +22,7 @@ export function InstructionsView(props: {
   const all: Ref[] = setup.machines.flatMap((m) =>
     (inventoryOf(scans[m.id])?.instructions ?? []).map((file) => ({ machine: m.id, file })),
   );
+  const [query, setQuery] = useState("");
   const [selKey, setSelKey] = useState<string | null>(null);
   const sel = all.find((r) => refKey(r) === selKey) ?? all[0];
   const [creating, setCreating] = useState(false);
@@ -37,6 +38,9 @@ export function InstructionsView(props: {
   return (
     <div className="split">
       <nav className="list">
+        <h1>Instructions</h1>
+        <input type="search" className="search" aria-label="Find an instruction file" placeholder="Find a file or machine"
+          value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="instruction-list-actions">
           <button className="instruction-new" aria-haspopup="dialog" onClick={(event) => {
             event.currentTarget.focus();
@@ -46,13 +50,17 @@ export function InstructionsView(props: {
           </button>
         </div>
         {setup.machines.map((m) => {
-          const files = all.filter((r) => r.machine === m.id);
+          const files = all.filter((r) => {
+            const location = setup.locations.find((l) => l.id === r.file.location);
+            return r.machine === m.id && [m.label, location?.label, location && harnessNames(setup, location)]
+              .join(" ").toLowerCase().includes(query.trim().toLowerCase());
+          });
           const inv = inventoryOf(scans[m.id]);
           return (
             <section key={m.id}>
               <div className="section-label">{m.label}</div>
               {files.length === 0 && (
-                <p className="muted small list-empty">{inv ? "No global instruction files" : "Not scanned"}</p>
+                <p className="muted small list-empty">{query ? "No matches" : inv ? "No global instruction files" : "Not scanned"}</p>
               )}
               {files.map((r) => {
                 const loc = setup.locations.find((l) => l.id === r.file.location)!;
