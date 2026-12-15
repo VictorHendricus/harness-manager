@@ -24,7 +24,7 @@ async fn create_then_delete() {
     unsafe { std::env::set_var("HOME", &home) };
     let cfg = Config {
         machines: vec![MachineConfig { id: "local".into(), label: None, ssh: None }],
-        fleet: Some(FleetConfig { path: "~/fleet".into(), skills: None, machine: None }),
+        fleet: Some(FleetConfig { path: "~/fleet".into(), skills: None, agents: None, machine: None }),
         updates: Default::default(),
     };
 

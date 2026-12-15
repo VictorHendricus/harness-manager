@@ -43,12 +43,17 @@ impl From<&MachineConfig> for MachineView {
 }
 
 pub fn setup_info(cfg: &Config) -> Setup {
+    let fleet = cfg.fleet_info();
+    // The repo's instructions file is listed with the harness locations (the skills
+    // folder is not; the UI adds that one itself). It exists only on the fleet machine.
+    let mut locations = harness::locations();
+    locations.extend(fleet.as_ref().map(harness::fleet_agents_location));
     Setup {
         config_path: config::config_path().display().to_string(),
         machines: cfg.machines.iter().map(MachineView::from).collect(),
         harnesses: harness::harness_infos(),
-        locations: harness::locations(),
-        fleet: cfg.fleet_info(),
+        locations,
+        fleet,
     }
 }
 
@@ -235,6 +240,16 @@ async fn fleet_add(
 }
 
 #[tauri::command]
+async fn fleet_add_instructions(
+    src_machine: String,
+    src_location: String,
+    expected: Option<String>,
+) -> CmdResult<ops::WriteOutcome> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::add_instructions(&cfg, &src_machine, &src_location, expected.as_deref()).await.map_err(err)
+}
+
+#[tauri::command]
 async fn fleet_set_targets(skill: String, targets: Vec<String>) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
     fleet::set_targets(&cfg, &skill, &targets).await.map_err(err)
@@ -393,6 +408,7 @@ pub fn run() {
             fleet_diff,
             fleet_pull,
             fleet_add,
+            fleet_add_instructions,
             fleet_set_targets,
             fleet_plan,
             fleet_apply,

@@ -11,6 +11,8 @@ export function inventoryOf(s: ScanState | undefined): Inventory | undefined {
 }
 
 export const FLEET = "fleet";
+/** The fleet repo's global instructions file (agents/AGENTS.md); exists on the fleet machine only. */
+export const FLEET_AGENTS = "fleet-agents";
 
 export const copyKey = (machine: string, location: string) => `${machine}\u0000${location}`;
 

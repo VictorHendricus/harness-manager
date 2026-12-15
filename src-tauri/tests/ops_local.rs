@@ -18,7 +18,7 @@ fn setup() -> (Config, std::path::PathBuf) {
     unsafe { std::env::set_var("HOME", &home) };
     let cfg = Config {
         machines: vec![MachineConfig { id: "local".into(), label: None, ssh: None }],
-        fleet: Some(FleetConfig { path: "~/fleet".into(), skills: None, machine: None }),
+        fleet: Some(FleetConfig { path: "~/fleet".into(), skills: None, agents: None, machine: None }),
         updates: Default::default(),
     };
     (cfg, home)
@@ -170,6 +170,7 @@ async fn scan_edit_conflict_and_sync() {
             location: e.location.clone(),
             expected: Some(e.tree.clone()),
             reason: fleet::Reason::Overwrite,
+            item: fleet::Item::Skill,
         });
     }
 
@@ -211,6 +212,7 @@ async fn scan_edit_conflict_and_sync() {
         location: "agents-skills".into(),
         expected: Some(e.repo_tree.clone()),
         reason: fleet::Reason::Repo,
+        item: fleet::Item::Skill,
     }]);
     fs::write(&demo_md, "---\nname: demo\ndescription: repo\n---\nrepo v3\n").unwrap();
     let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();

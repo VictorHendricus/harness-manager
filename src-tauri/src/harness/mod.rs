@@ -57,6 +57,10 @@ pub trait HarnessAdapter: Send + Sync {
     fn skills_install(&self) -> Option<&'static str> {
         None
     }
+    /// Instructions file to write when deploying the fleet's global instructions.
+    fn instructions_install(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 pub fn all() -> Vec<Box<dyn HarnessAdapter>> {
@@ -74,6 +78,7 @@ pub struct HarnessInfo {
     pub name: &'static str,
     pub binaries: &'static [&'static str],
     pub skills_install: Option<&'static str>,
+    pub instructions_install: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,8 +101,17 @@ pub struct Location {
 /// on the fleet machine and no harness reads it.
 pub const FLEET: &str = "fleet";
 
+/// Id of the pseudo-location for the fleet repository's global instructions file
+/// (`agents/AGENTS.md`). Like [`FLEET`], it exists only on the fleet machine.
+pub const FLEET_AGENTS: &str = "fleet-agents";
+
+/// A location that belongs to the fleet repository rather than to a harness.
+pub fn is_fleet(id: &str) -> bool {
+    id == FLEET || id == FLEET_AGENTS
+}
+
 /// Locations present on `machine`: every harness location, plus the fleet repo's
-/// skills folder on the fleet machine.
+/// skills folder and instructions file on the fleet machine.
 pub fn locations_for(cfg: &crate::config::Config, machine: &str) -> Vec<Location> {
     let mut locs = locations();
     if let Some(f) = cfg.fleet_info()
@@ -106,12 +120,24 @@ pub fn locations_for(cfg: &crate::config::Config, machine: &str) -> Vec<Location
         locs.push(Location {
             id: FLEET.into(),
             label: format!("~/{}", f.skills_rel),
-            home_rel: f.skills_rel,
+            home_rel: f.skills_rel.clone(),
             kind: LocationKind::SkillsDir,
             consumers: Vec::new(),
         });
+        locs.push(fleet_agents_location(&f));
     }
     locs
+}
+
+/// The fleet repo's instructions file as a location.
+pub fn fleet_agents_location(f: &crate::config::FleetInfo) -> Location {
+    Location {
+        id: FLEET_AGENTS.into(),
+        label: format!("~/{}", f.agents_file_rel),
+        home_rel: f.agents_file_rel.clone(),
+        kind: LocationKind::Instructions,
+        consumers: Vec::new(),
+    }
 }
 
 pub fn harness_infos() -> Vec<HarnessInfo> {
@@ -122,6 +148,7 @@ pub fn harness_infos() -> Vec<HarnessInfo> {
             name: a.name(),
             binaries: a.binaries(),
             skills_install: a.skills_install(),
+            instructions_install: a.instructions_install(),
         })
         .collect()
 }

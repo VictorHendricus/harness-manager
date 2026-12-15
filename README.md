@@ -143,12 +143,14 @@ app falls back to common agent sockets (`gcr/ssh`, `keyring/ssh`, `ssh-agent.soc
 
 ## Fleet repo
 
-Optionally, a git repo (the *fleet repo*) defines which skills every machine should have:
+Optionally, a git repo (the *fleet repo*) defines which skills every machine should have, and the global
+instructions every agent should follow:
 
 ```toml
 [fleet]
 path = "~/agent-skills"  # checkout on the fleet machine, relative to $HOME
 # skills = "skills"      # folder inside the repo
+# agents = "agents"      # folder inside the repo with the global instructions file, AGENTS.md
 # machine = "laptop"     # where the checkout lives (default: the first machine without ssh)
 ```
 
@@ -170,11 +172,20 @@ before this existed have no record, so the first time they differ they show as e
   the repo version (committed, then deployed to the other copies), or **Overwrite** to replace it.
 - **Add to fleet** copies a local-only skill into the repo with the chosen targets, then commits, pushes and deploys.
 - On an edited copy: **Use this version everywhere…** (the Deploy dialog, preset to that copy) or **Reset to repo**.
-- **Commit…** shows the diff and commits only the skills folder. **Pull** / **Push** appear when the checkout is
+- **Global instructions.** `AGENTS.md` in the repo's agents folder (`agents/AGENTS.md`) is deployed like one more
+  skill: **Deploy…** writes it to the global instructions file of every installed harness (`~/.claude/CLAUDE.md`,
+  `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.gemini/config/AGENTS.md`), after the same plan,
+  backup and edited-copy checks. It has no per-machine targets and is never removed. The repo copy shows in the
+  Instructions view on the fleet machine; **Sync to…** on any instructions file overwrites it (or creates it),
+  and an edited machine copy can be made the repo version with **Use everywhere** in the Deploy dialog. Without
+  an `agents/AGENTS.md` nothing changes. Deploy stamps for these files are kept in
+  `~/.local/state/harness-manager/deployed/`, one per location.
+- **Commit…** shows the diff and commits only the skills and agents folders. **Pull** / **Push** appear when the checkout is
   behind or ahead of its upstream.
 
 CLI: `hm fleet` (status + dry-run plan), `hm deploy [skill]` (apply the plan; edited copies are skipped and
 listed), `hm promote <skill> <machine>[:<location>]` (make that copy the repo version, commit, deploy).
+Use `AGENTS.md` as the name for the global instructions: `hm deploy AGENTS.md`, `hm promote AGENTS.md laptop:claude-md`.
 
 ## Installing skills from skills.sh
 

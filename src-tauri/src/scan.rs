@@ -6,7 +6,8 @@
 //! - `P host home`                         machine identity
 //! - `B binary path`                       detected executable (empty path = not found)
 //! - `L loc exists`                        location existence (0/1)
-//! - `I loc path sha mtime size b64`       instructions file
+//! - `I loc path sha mtime size deployed b64`  instructions file
+//!   (`deployed`: the repo sha recorded when the fleet last wrote it, empty when none)
 //! - `S loc dir real md_sha tree_sha mtime nfiles deployed b64`  skill folder with its SKILL.md
 //!   (`deployed`: the tree hash in its `.hm-deployed` stamp, empty when none)
 //! - `X loc path b64`                      `*-managed-skills.json` manifest
@@ -41,6 +42,9 @@ pub struct InstructionFile {
     pub sha: String,
     pub mtime: i64,
     pub size: u64,
+    /// Sha of the repo version last deployed here ([`crate::ops::instructions_stamp`]); a
+    /// file whose sha differs from it was edited on the machine.
+    pub deployed: Option<String>,
     pub content: String,
     pub lints: Vec<String>,
 }
@@ -97,12 +101,13 @@ pub fn build_script(locations: &[Location]) -> String {
     for loc in locations {
         let id = sq(&loc.id);
         let path = format!("\"$H\"/{}", sq(&loc.home_rel));
+        let stamp = format!("\"$H\"/{}/{}", crate::ops::INSTRUCTIONS_STAMPS, id);
         match loc.kind {
             LocationKind::Instructions => s.push_str(&format!(
                 r#"f={path}
 if [ -f "$f" ]; then
     printf 'L\t%s\t1\n' {id}
-    printf 'I\t%s\t%s\t%s\t%s\t%s\t%s\n' {id} "$f" "$(sha < "$f")" "$(mt "$f")" "$(sz "$f")" "$(b64 < "$f")"
+    printf 'I\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' {id} "$f" "$(sha < "$f")" "$(mt "$f")" "$(sz "$f")" "$(head -n1 {stamp} 2>/dev/null | tr -dc '0-9a-f')" "$(b64 < "$f")"
 elif [ -e "$f" ] || [ -L "$f" ]; then
     printf 'L\t%s\t1\n' {id}
 else
@@ -161,7 +166,7 @@ pub fn parse(machine: &str, out: &str, elapsed: Duration) -> Inventory {
             ["L", loc, exists] => {
                 inv.locations.insert(loc.to_string(), *exists == "1");
             }
-            ["I", loc, path, sha, mtime, size, b64] => {
+            ["I", loc, path, sha, mtime, size, deployed, b64] => {
                 let content = decode(b64);
                 let lints = skill::lint_instructions(&content);
                 inv.instructions.push(InstructionFile {
@@ -170,6 +175,7 @@ pub fn parse(machine: &str, out: &str, elapsed: Duration) -> Inventory {
                     sha: sha.to_string(),
                     mtime: mtime.parse().unwrap_or(0),
                     size: size.parse().unwrap_or(0),
+                    deployed: Some(deployed.to_string()).filter(|d| !d.is_empty()),
                     content,
                     lints,
                 });
@@ -262,7 +268,7 @@ fn hide_uninstalled(inv: &mut Inventory, locs: &[harness::Location]) {
     let read: std::collections::HashSet<&str> = locs
         .iter()
         .filter(|l| {
-            l.id == harness::FLEET
+            harness::is_fleet(&l.id)
                 || l.consumers.iter().any(|c| infos.iter().any(|h| h.id == c.harness && installed(inv, h)))
         })
         .map(|l| l.id.as_str())

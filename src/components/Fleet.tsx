@@ -3,7 +3,7 @@ import { type ActionResult, type CopyRef, type EditedCopy, type FleetAction, typ
 import { RegistryDialog } from "./Registry";
 import { InstallStackDialog } from "./Stack";
 import { TrackDialog, UpdatesDialog } from "./Upstream";
-import { FLEET, type ScanState, type SkillRow, harnessNames, inventoryOf, locationLabel, machineLabel, machineSlot } from "../model";
+import { FLEET, FLEET_AGENTS, type ScanState, type SkillRow, harnessNames, inventoryOf, locationLabel, machineLabel, machineSlot } from "../model";
 import { lineDiff } from "../lineDiff";
 
 /** Fleet state and actions shared by the bar, the matrix and the drawer. */
@@ -76,8 +76,8 @@ export function FleetBar({ ctx }: { ctx: FleetCtx }) {
               </span>
             )}
             {status.other_changes > 0 && (
-              <span className="muted small" title="Changes outside the skills folder are never committed here">
-                +{status.other_changes} outside skills/
+              <span className="muted small" title="Changes outside the skills and agents folders are never committed here">
+                +{status.other_changes} outside {setup.fleet.skills_sub}/ and {setup.fleet.agents_sub}/
               </span>
             )}
           </>
@@ -272,7 +272,7 @@ function CommitDialog(props: { ctx: FleetCtx; message?: string; deployOnly?: str
     >
       <input className="text-input" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Commit message" autoFocus />
       <div className="change-list">
-        {changes.length === 0 && <span className="muted">Nothing to commit under skills/.</span>}
+        {changes.length === 0 && <span className="muted">Nothing to commit under {ctx.setup.fleet?.skills_sub ?? "skills"}/ or {ctx.setup.fleet?.agents_sub ?? "agents"}/.</span>}
         {changes.map((c) => (
           <div key={c.path} className="change">
             <span className={`chg c-${c.code.trim()[0] ?? "M"}`}>{c.code.trim() === "??" ? "A" : c.code.trim()}</span>
@@ -280,7 +280,9 @@ function CommitDialog(props: { ctx: FleetCtx; message?: string; deployOnly?: str
           </div>
         ))}
         {(st?.other_changes ?? 0) > 0 && (
-          <div className="muted small">{st!.other_changes} change(s) outside skills/ stay uncommitted.</div>
+          <div className="muted small">
+            {st!.other_changes} change(s) outside {ctx.setup.fleet?.skills_sub ?? "skills"}/ and {ctx.setup.fleet?.agents_sub ?? "agents"}/ stay uncommitted.
+          </div>
         )}
       </div>
       {diff === null && !err ? <p className="muted">Loading diff…</p> : diff !== null && <DiffText text={diff} />}
@@ -331,6 +333,7 @@ type CopyAt = { skill: string; machine: string; location: string };
 const keyOf = (x: CopyAt) => `${x.machine}\u0000${x.location}\u0000${x.skill}`;
 const overwriteOf = (e: EditedCopy): FleetAction => ({
   kind: "install",
+  item: e.item,
   skill: e.skill,
   machine: e.machine,
   location: e.location,
@@ -416,7 +419,10 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; adopt?: { mac
         if (uncommitted) throw new Error("The repo has uncommitted changes. Commit or discard them before using a machine's version.");
         for (const e of adopting) {
           setBusy(`Copying ${e.skill}…`);
-          const r = await api.fleetAdd({ srcMachine: e.machine, srcLocation: e.location, skill: e.skill, targets: e.targets ?? [], expectedTree: e.repo_tree });
+          const r =
+            e.item === "instructions"
+              ? await api.fleetAddInstructions({ srcMachine: e.machine, srcLocation: e.location, expected: e.repo_tree })
+              : await api.fleetAdd({ srcMachine: e.machine, srcLocation: e.location, skill: e.skill, targets: e.targets ?? [], expectedTree: e.repo_tree });
           if (r.status === "conflict") throw new Error(`The repo copy of ${e.skill} changed since the plan was made. Close and deploy again.`);
         }
         setBusy("Committing…");
@@ -594,10 +600,19 @@ function EditedRow(props: {
 }) {
   const { ctx, e, choice } = props;
   const { setup } = ctx;
-  const repo = ctx.repo[e.skill]?.copy;
-  const copy = inventoryOf(ctx.scans[e.machine])?.skills.find((s) => s.name === e.skill && s.location === e.location);
+  const isFile = e.item === "instructions";
+  // What is compared: SKILL.md of a skill, or the instructions file itself.
+  const repo: { content: string; sha: string } | undefined = isFile
+    ? inventoryOf(ctx.scans[setup.fleet!.machine])?.instructions.find((i) => i.location === FLEET_AGENTS)
+    : ctx.repo[e.skill] && { content: ctx.repo[e.skill].copy.content, sha: ctx.repo[e.skill].copy.md_sha };
+  const copy: { content: string; sha: string } | undefined = isFile
+    ? inventoryOf(ctx.scans[e.machine])?.instructions.find((i) => i.location === e.location)
+    : (() => {
+        const s = inventoryOf(ctx.scans[e.machine])?.skills.find((s) => s.name === e.skill && s.location === e.location);
+        return s && { content: s.content, sha: s.md_sha };
+      })();
   const diff = useMemo(() => (repo && copy ? lineDiff(repo.content, copy.content) : null), [repo?.content, copy?.content]);
-  const sameMd = repo && copy && repo.md_sha === copy.md_sha;
+  const sameMd = !isFile && repo && copy && repo.sha === copy.sha;
   const others = e.adopt.length;
   const opts: [Choice, string][] = [
     ["keep", "Keep"],
@@ -642,7 +657,7 @@ function EditedRow(props: {
             <span className="sync-counts">
               <span className="a">+{diff.added}</span> <span className="d">−{diff.removed}</span>
             </span>
-            <span className="muted small">SKILL.md vs repo</span>
+            <span className="muted small">{isFile ? "file" : "SKILL.md"} vs repo</span>
           </>
         ) : sameMd ? (
           <span className="muted small">SKILL.md matches the repo; other files in the folder differ.</span>
@@ -672,7 +687,7 @@ function EditedRow(props: {
           {others ? `deployed to the ${others === 1 ? "other copy" : `${others} other copies`} below.` : "kept as is: no other copy needs it."}
         </div>
       )}
-      {choice === "overwrite" && <div className="edited-hint warn">The edit on {machineLabel(setup, e.machine)} is replaced by the repo version. The old folder is backed up first.</div>}
+      {choice === "overwrite" && <div className="edited-hint warn">The edit on {machineLabel(setup, e.machine)} is replaced by the repo version. The old {isFile ? "file" : "folder"} is backed up first.</div>}
       {choice === "keep" && e.repo_changed && (
         <div className="edited-hint warn">
           The repo copy also changed since it was deployed here, so either choice drops one side’s edits. Merge them by hand in Compare if you need both.

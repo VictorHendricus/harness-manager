@@ -64,6 +64,11 @@ pub(crate) fn heredoc_b64(data: &[u8]) -> String {
 /// stamp never changes a copy's hash or travels back into the repo.
 pub const STAMP: &str = ".hm-deployed";
 
+/// Where deploy stamps of instruction files live, relative to `$HOME`: one file per
+/// location id holding the sha of the repo version written there. A single file cannot
+/// carry a stamp beside it the way a skill folder does.
+pub const INSTRUCTIONS_STAMPS: &str = ".local/state/harness-manager/deployed";
+
 pub(crate) const BACKUP_FN: &str = r#"
 BK="$H/.local/state/harness-manager/backups/$(date +%Y%m%dT%H%M%S)-$$"
 backup() { mkdir -p "$BK$(dirname "$1")" && cp -pR "$1" "$BK$1" && printf 'BACKUP\t%s\n' "$BK$1"; }
@@ -189,6 +194,68 @@ printf 'OK\t\n'
         exp = sq(expected),
     );
     run_write(&host, &script).await
+}
+
+/// Read one instructions file as raw bytes, with its hash.
+pub async fn read_instructions(cfg: &Config, machine: &str, location_id: &str) -> Result<(Vec<u8>, String)> {
+    let loc = location(cfg, machine, location_id, LocationKind::Instructions)?;
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let script = format!("{PRELUDE}\nset -e\nf=\"$H\"/{}\nsha < \"$f\"\ncat \"$f\"\n", sq(&loc.home_rel));
+    let out = host.run(&script, TIMEOUT).await?;
+    let nl = out.iter().position(|b| *b == b'\n').context("empty read")?;
+    Ok((out[nl + 1..].to_vec(), String::from_utf8_lossy(&out[..nl]).trim().to_string()))
+}
+
+/// Copy an instructions file from one machine/location to another. `expected` is the
+/// destination's sha as last seen (`None` = it must not exist). Copies of the repo version
+/// record it, so a later edit on the machine shows (see [`INSTRUCTIONS_STAMPS`]).
+pub async fn sync_instructions(
+    cfg: &Config,
+    src_machine: &str,
+    src_location: &str,
+    dst_machine: &str,
+    dst_location: &str,
+    expected: Option<&str>,
+) -> Result<WriteOutcome> {
+    if src_machine == dst_machine && src_location == dst_location {
+        bail!("source and destination are the same");
+    }
+    let (content, src_sha) = read_instructions(cfg, src_machine, src_location).await.context("reading source file")?;
+    let dst = location(cfg, dst_machine, dst_location, LocationKind::Instructions)?;
+    let host = Host::for_machine(cfg.machine(dst_machine)?);
+    let path = format!("\"$H\"/{}", sq(&dst.home_rel));
+    let script = match expected {
+        Some(sha) => write_file_script(&path, &content, Some(sha)),
+        None => create_file_script(&path, &content),
+    };
+    let out = run_write(&host, &script).await?;
+    if src_location == harness::FLEET_AGENTS && !harness::is_fleet(dst_location) && matches!(out, WriteOutcome::Ok { .. }) {
+        stamp_instructions(cfg, dst_machine, &[(dst_location.to_string(), src_sha)]).await?;
+    }
+    Ok(out)
+}
+
+/// Record `sha` as the deployed version of instruction files that still have exactly that
+/// content (others are left alone). Items: (location id, sha). Returns how many were written.
+pub async fn stamp_instructions(cfg: &Config, machine: &str, items: &[(String, String)]) -> Result<usize> {
+    let mut body = String::new();
+    for (loc_id, sha) in items {
+        let loc = location(cfg, machine, loc_id, LocationKind::Instructions)?;
+        body.push_str(&format!(
+            "f=\"$H\"/{rel}; [ -L \"$f\" ] && f=$(readlink -f \"$f\")\n\
+             if [ -f \"$f\" ] && [ \"$(sha < \"$f\")\" = {sha} ]; then mkdir -p \"$H\"/{dir} && printf '%s\\n' {sha} > \"$H\"/{dir}/{id} && echo STAMPED; fi\n",
+            rel = sq(&loc.home_rel),
+            dir = sq(INSTRUCTIONS_STAMPS),
+            id = sq(&loc.id),
+            sha = sq(sha),
+        ));
+    }
+    if body.is_empty() {
+        return Ok(0);
+    }
+    let host = Host::for_machine(cfg.machine(machine)?);
+    let out = host.run(&format!("{PRELUDE}\n{body}exit 0\n"), TIMEOUT).await?;
+    Ok(String::from_utf8_lossy(&out).lines().filter(|l| *l == "STAMPED").count())
 }
 
 pub async fn write_skill_md(

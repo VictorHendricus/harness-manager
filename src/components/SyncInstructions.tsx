@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { type InstructionFile, type Location, type Setup, api } from "../api";
 import { lineDiff } from "../lineDiff";
-import { type ScanState, copyKey, harnessInstalled, inventoryOf, machineLabel, machineSlot } from "../model";
+import { FLEET_AGENTS, type ScanState, copyKey, harnessInstalled, inventoryOf, machineLabel, machineSlot } from "../model";
 import { Modal } from "./Fleet";
 
 /** One instruction location on one machine that the source can be written to. */
@@ -30,10 +30,13 @@ function syncTargets(setup: Setup, scans: Record<string, ScanState>, machine: st
       if (m.id === machine && l.id === source.location) continue;
       const existing = inv.instructions.find((f) => f.location === l.id) ?? null;
       if (!existing) {
-        const read = l.consumers.some((c) => {
-          const h = setup.harnesses.find((x) => x.id === c.harness);
-          return h && harnessInstalled(inv, h);
-        });
+        // The repo's file can be created on the fleet machine only; the others need a harness reading it.
+        const read = l.id === FLEET_AGENTS
+          ? m.id === setup.fleet?.machine
+          : l.consumers.some((c) => {
+              const h = setup.harnesses.find((x) => x.id === c.harness);
+              return h && harnessInstalled(inv, h);
+            });
         if (!read) continue;
       }
       const state = !existing ? "missing" : existing.sha === source.sha ? "identical" : "differs";
