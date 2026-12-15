@@ -35,7 +35,7 @@ Supported harnesses: **Claude Code**, **Codex**, **OpenCode**, **Antigravity** (
 
 Every write checks that the target still has the hash from the last scan (otherwise it reports
 a conflict and writes nothing), backs the old version up to
-`~/.local/state/harness-manager/backups/<timestamp>/` on that machine, and replaces the file
+`~/.local/state/harness-manager/backups/<timestamp>/` on that machine (the newest 10 are kept), and replaces the file
 via a temp file and rename (writing through symlinks).
 
 ## Install

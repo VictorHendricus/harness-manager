@@ -3,7 +3,7 @@
 //! 1. only targets a known harness location (paths are built here, never taken from the UI),
 //! 2. checks the target still has the hash the UI last saw (optimistic concurrency),
 //! 3. backs the old version up to `~/.local/state/harness-manager/backups/<timestamp>/` on
-//!    the target machine, and
+//!    the target machine (only the newest 10 backups are kept), and
 //! 4. replaces the file/folder via a temp copy + rename, writing through symlinks.
 
 use crate::config::Config;
@@ -69,9 +69,13 @@ pub const STAMP: &str = ".hm-deployed";
 /// carry a stamp beside it the way a skill folder does.
 pub const INSTRUCTIONS_STAMPS: &str = ".local/state/harness-manager/deployed";
 
+/// Shell `backup <path>`: copy it into this run's backup folder (names sort by time), then
+/// delete all but the newest 10 folders (`tail -n +11`; `head -n -10` is not portable to macOS).
 pub(crate) const BACKUP_FN: &str = r#"
-BK="$H/.local/state/harness-manager/backups/$(date +%Y%m%dT%H%M%S)-$$"
-backup() { mkdir -p "$BK$(dirname "$1")" && cp -pR "$1" "$BK$1" && printf 'BACKUP\t%s\n' "$BK$1"; }
+BKR="$H/.local/state/harness-manager/backups"
+BK="$BKR/$(date +%Y%m%dT%H%M%S)-$$"
+prune_backups() { ls -1 "$BKR" | sort -r | tail -n +11 | while read -r d; do rm -rf "$BKR/$d"; done; return 0; }
+backup() { mkdir -p "$BK$(dirname "$1")" && cp -pR "$1" "$BK$1" && printf 'BACKUP\t%s\n' "$BK$1" && prune_backups; }
 "#;
 
 fn parse_outcome(out: Vec<u8>) -> WriteOutcome {
