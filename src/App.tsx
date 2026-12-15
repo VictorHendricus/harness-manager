@@ -213,7 +213,7 @@ export default function App() {
             )}
           </div>
         ) : (
-          <InstructionsView setup={setup} scans={scans} onRescan={rescanInstructions} />
+          <InstructionsView setup={setup} scans={scans} fleet={fleet} onRescan={rescanInstructions} />
         )}
       </main>
       <FleetDialogHost ctx={fleet} dialog={dialog} onClose={() => setDialog(null)} />

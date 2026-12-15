@@ -636,3 +636,13 @@ button.link-btn:hover { color: var(--text); }
 .stack-files ul { margin: 4px 0 0; padding-left: 18px; }
 .text-area.short { min-height: 64px; font-family: inherit; }
 .stack-md { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; line-height: 1.5; }
+
+.mode-toggle { display: flex; margin: 0 8px 10px; }
+.mode-toggle .seg { flex: 1; font-size: 12px; padding: 4px 6px; }
+.mode-toggle .seg:disabled { opacity: 0.5; cursor: not-allowed; }
+.deployed { margin: 0 20px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+.deployed-head { display: flex; align-items: center; gap: 10px; padding: 7px 10px; }
+.deployed-head .section-label { padding: 0; }
+.deployed-row { display: grid; grid-template-columns: 90px 1fr auto 44px; gap: 10px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); }
+.source-empty { display: flex; flex-direction: column; gap: 8px; max-width: 520px; text-align: left; }
+.source-empty .deployed-row { border: 1px solid var(--border); border-radius: var(--radius); }

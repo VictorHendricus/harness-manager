@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { type InstructionFile, type Location, type Setup, api, relTime } from "../api";
-import { type ScanState, copyKey, harnessNames, inventoryOf, machineLabel } from "../model";
+import { FLEET_AGENTS, type ScanState, copyKey, harnessInstalled, harnessNames, inventoryOf, machineLabel } from "../model";
 import { CodeEditor, DiffView } from "./Code";
-import { Modal } from "./Fleet";
+import { type FleetCtx, Modal } from "./Fleet";
 import { Markdown } from "./Markdown";
 import { type CreatedInstruction, NewInstructionsDialog } from "./NewInstructions";
-import { SyncInstructionsDialog } from "./SyncInstructions";
+import { SyncInstructionsDialog, type Target, syncTargets } from "./SyncInstructions";
 
 interface Ref {
   machine: string;
@@ -15,18 +15,88 @@ const refKey = (r: Ref) => copyKey(r.machine, r.file.location);
 /** Who uses a file: its harnesses, or "fleet repo" for the repo's own copy. */
 const readers = (setup: Setup, loc: Location) => (loc.consumers.length ? harnessNames(setup, loc) : "fleet repo");
 
+type Mode = "all" | "source";
+const MODE_KEY = "hm.instructions.mode";
+
+/** The saved choice, if any. Storage can be missing or blocked, so every access is guarded. */
+function savedMode(): Mode | null {
+  try {
+    const v = localStorage.getItem(MODE_KEY);
+    return v === "all" || v === "source" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** How a deployed copy relates to the repo file. */
+type CopyStatus = "synced" | "behind" | "edited" | "missing";
+
+/**
+ * Same rules as the fleet deploy: a copy that still equals what was last deployed is just behind the
+ * repo; anything else that differs (or has no deploy record) was edited and is never overwritten silently.
+ */
+function copyStatus(t: Target, repoSha: string): CopyStatus {
+  if (!t.existing) return "missing";
+  if (t.existing.sha === repoSha) return "synced";
+  return t.existing.deployed === t.existing.sha ? "behind" : "edited";
+}
+
+const STATUS_TEXT: Record<CopyStatus, [string, string]> = {
+  synced: ["in sync", "tag ok"],
+  behind: ["behind repo", "tag err"],
+  edited: ["edited locally", "tag warn"],
+  missing: ["not deployed", "tag"],
+};
+
+/** Only the places the fleet deploy writes to: the install file of each harness installed on the machine. */
+function isDeployTarget(setup: Setup, scans: Record<string, ScanState>, t: Target): boolean {
+  const inv = inventoryOf(scans[t.machine]);
+  return (
+    !!inv && setup.harnesses.some((h) => h.instructions_install === t.location.id && harnessInstalled(inv, h))
+  );
+}
+
+export interface DeployedCopy {
+  target: Target;
+  status: CopyStatus;
+}
+
 export function InstructionsView(props: {
   setup: Setup;
   scans: Record<string, ScanState>;
+  fleet: FleetCtx;
   onRescan: (m: string) => Promise<void>;
 }) {
   const { setup, scans } = props;
   const all: Ref[] = setup.machines.flatMap((m) =>
     (inventoryOf(scans[m.id])?.instructions ?? []).map((file) => ({ machine: m.id, file })),
   );
+  const hasFleet = !!setup.fleet;
+  // One setting for the whole page. With no fleet repo there is no source, so it is always "all".
+  const [savedChoice, setSavedChoice] = useState<Mode | null>(savedMode);
+  const mode: Mode = hasFleet ? (savedChoice ?? "source") : "all";
+  const pickMode = (m: Mode) => {
+    setSavedChoice(m);
+    try {
+      localStorage.setItem(MODE_KEY, m);
+    } catch {
+      /* not remembered, still applied */
+    }
+  };
+  const source = hasFleet
+    ? all.find((r) => r.machine === setup.fleet!.machine && r.file.location === FLEET_AGENTS)
+    : undefined;
+  const sourceScanned = hasFleet && !!inventoryOf(scans[setup.fleet!.machine]);
+  const copies: DeployedCopy[] = source
+    ? syncTargets(setup, scans, source.machine, source.file)
+        .filter((t) => isDeployTarget(setup, scans, t))
+        .map((target) => ({ target, status: copyStatus(target, source.file.sha) }))
+    : [];
+  const visible = mode === "source" ? (source ? [source] : []) : all;
+
   const [query, setQuery] = useState("");
   const [selKey, setSelKey] = useState<string | null>(null);
-  const sel = all.find((r) => refKey(r) === selKey) ?? all[0];
+  const sel = visible.find((r) => refKey(r) === selKey) ?? visible[0];
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedInstruction[]>([]);
   const [openInEdit, setOpenInEdit] = useState<CreatedInstruction | null>(null);
@@ -41,6 +111,18 @@ export function InstructionsView(props: {
     <div className="split">
       <nav className="list">
         <h1>Instructions</h1>
+        <div className="segmented mode-toggle" role="radiogroup" aria-label="Which instruction files to show">
+          <button role="radio" aria-checked={mode === "all"} className={mode === "all" ? "seg active" : "seg"}
+            onClick={() => pickMode("all")}>
+            All files · {all.length}
+          </button>
+          <button role="radio" aria-checked={mode === "source"} className={mode === "source" ? "seg active" : "seg"}
+            disabled={!hasFleet}
+            title={hasFleet ? "Only the fleet repo's AGENTS.md, with the state of every deployed copy" : "Needs a fleet repo in the config"}
+            onClick={() => pickMode("source")}>
+            Source of truth
+          </button>
+        </div>
         <input type="search" className="search" aria-label="Find an instruction file" placeholder="Find a file or machine"
           value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="instruction-list-actions">
@@ -51,7 +133,32 @@ export function InstructionsView(props: {
             <span aria-hidden="true">+</span> New file…
           </button>
         </div>
-        {setup.machines.map((m) => {
+        {mode === "source" && (
+          <section>
+            <div className="section-label">Fleet repo</div>
+            {source ? (
+              <>
+                {visible.map((r) => (
+                  <button key={refKey(r)} className="list-item active">
+                    <div className="mono">
+                      agents/AGENTS.md<span className="tag ok">source</span>
+                    </div>
+                    <div className="muted small">
+                      ~{Math.round(r.file.size / 4).toLocaleString()} tokens · on {machineLabel(setup, r.machine)}
+                      {r.file.lints.length > 0 && <span className="tag err">{r.file.lints.length}</span>}
+                    </div>
+                  </button>
+                ))}
+                <p className="muted small list-empty">
+                  {all.length - 1} other file{all.length - 1 === 1 ? "" : "s"} hidden. Their state is shown beside the file.
+                </p>
+              </>
+            ) : (
+              <p className="muted small list-empty">{sourceScanned ? "No AGENTS.md in the fleet repo yet" : "Not scanned"}</p>
+            )}
+          </section>
+        )}
+        {mode === "all" && setup.machines.map((m) => {
           const files = all.filter((r) => {
             const location = setup.locations.find((l) => l.id === r.file.location);
             return r.machine === m.id && [m.label, location?.label, location && harnessNames(setup, location)]
@@ -95,13 +202,20 @@ export function InstructionsView(props: {
           key={refKey(sel) + sel.file.sha}
           cur={sel}
           all={all}
+          copies={mode === "source" && sel === source ? copies : null}
           createdCount={justCreated ? created.length : 0}
           onSync={() => setSyncKey(refKey(sel))}
           onDelete={() => setDeleteKey(refKey(sel))}
           {...props}
         />
       ) : (
-        <div className="empty">No instruction files found.</div>
+        <div className="empty">
+          {mode === "source" ? (
+            <SourceEmpty setup={setup} all={all} scanned={sourceScanned} onRescan={props.onRescan} onShowAll={() => pickMode("all")} />
+          ) : (
+            "No instruction files found."
+          )}
+        </div>
       )}
       {creating && (
         <NewInstructionsDialog
@@ -145,6 +259,9 @@ function InstructionDetail(props: {
   setup: Setup;
   cur: Ref;
   all: Ref[];
+  /** Deployed copies of the source file; set only while viewing the source in "Source of truth" mode. */
+  copies: DeployedCopy[] | null;
+  fleet: FleetCtx;
   createdCount: number;
   onRescan: (m: string) => Promise<void>;
   /** Open the sync dialog for this file (its saved version). */
@@ -152,7 +269,7 @@ function InstructionDetail(props: {
   /** Open the delete confirmation dialog for this file. */
   onDelete: () => void;
 }) {
-  const { setup, cur, all } = props;
+  const { setup, cur, all, copies } = props;
   const [tab, setTab] = useState<"preview" | "edit" | "compare">(props.createdCount ? "edit" : "preview");
   const [draft, setDraft] = useState(cur.file.content);
   const [rev, setRev] = useState(0);
@@ -222,6 +339,17 @@ function InstructionDetail(props: {
             <li key={l}>{l}</li>
           ))}
         </ul>
+      )}
+      {copies && (
+        <DeployedCopies
+          setup={setup}
+          copies={copies}
+          onDeploy={() => props.fleet.open({ kind: "deploy", only: "AGENTS.md" })}
+          onDiff={(key) => {
+            setOtherKey(key);
+            setTab("compare");
+          }}
+        />
       )}
       <div className="tabs">
         {(["preview", "edit", "compare"] as const).map((t) => (
@@ -349,5 +477,102 @@ function DeleteInstructionDialog(props: {
       </p>
       {error && <div className="notice err flush">{error}</div>}
     </Modal>
+  );
+}
+
+function DeployedCopies(props: {
+  setup: Setup;
+  copies: DeployedCopy[];
+  onDeploy: () => void;
+  onDiff: (key: string) => void;
+}) {
+  const { setup, copies } = props;
+  const count = (s: CopyStatus) => copies.filter((c) => c.status === s).length;
+  const toDeploy = count("behind") + count("missing");
+  const edited = count("edited");
+  const summary =
+    copies.length === 0
+      ? "No other machine has a place for this file."
+      : toDeploy + edited === 0
+        ? `All ${copies.length} copies match the repo.`
+        : [
+            toDeploy ? `${toDeploy} to deploy` : "",
+            edited ? `${edited} edited locally, left alone unless you choose to overwrite or adopt them` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+  return (
+    <div className="deployed">
+      <div className="deployed-head">
+        <span className="section-label">Deployed copies</span>
+        <span className={toDeploy + edited ? "small" : "muted small"}>{summary}</span>
+        <div className="sp" />
+        <button className="primary" disabled={toDeploy + edited === 0} onClick={props.onDeploy}>
+          Deploy…
+        </button>
+      </div>
+      {copies.map(({ target, status }) => {
+        const [text, cls] = STATUS_TEXT[status];
+        return (
+          <div key={target.key} className="deployed-row">
+            <span>{machineLabel(setup, target.machine)}</span>
+            <span className="mono muted ellipsis">{target.location.label}</span>
+            <span className={cls}>{text}</span>
+            {target.existing && status !== "synced" ? (
+              <button className="link" onClick={() => props.onDiff(target.key)}>
+                Diff
+              </button>
+            ) : (
+              <span />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Source of truth mode while the repo has no AGENTS.md: offer to promote an existing file. */
+function SourceEmpty(props: {
+  setup: Setup;
+  all: Ref[];
+  scanned: boolean;
+  onRescan: (m: string) => Promise<void>;
+  onShowAll: () => void;
+}) {
+  const { setup, all } = props;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!props.scanned) return <>The fleet machine has not been scanned yet.</>;
+  async function adopt(r: Ref) {
+    setBusy(refKey(r));
+    setError(null);
+    try {
+      const out = await api.fleetAddInstructions({ srcMachine: r.machine, srcLocation: r.file.location, expected: null });
+      if (out.status === "conflict") setError("The repo gained an AGENTS.md meanwhile. Rescan and look again.");
+      await props.onRescan(setup.fleet!.machine);
+    } catch (e) {
+      setError(String(e));
+    }
+    setBusy(null);
+  }
+  return (
+    <div className="source-empty">
+      <p>The fleet repo has no AGENTS.md yet. Make one of these the source of truth:</p>
+      {all.map((r) => (
+        <div key={refKey(r)} className="deployed-row">
+          <span>{machineLabel(setup, r.machine)}</span>
+          <span className="mono muted ellipsis">{setup.locations.find((l) => l.id === r.file.location)?.label}</span>
+          <span />
+          <button disabled={busy !== null} onClick={() => adopt(r)}>
+            {busy === refKey(r) ? "Copying…" : "Use this"}
+          </button>
+        </div>
+      ))}
+      {error && <div className="notice err flush">{error}</div>}
+      <button className="link" onClick={props.onShowAll}>
+        Show all files instead
+      </button>
+    </div>
   );
 }
