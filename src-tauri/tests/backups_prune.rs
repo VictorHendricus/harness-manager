@@ -24,6 +24,12 @@ async fn keeps_only_the_newest_ten_backups() {
         fs::create_dir_all(backups.join(format!("2020010{}T000000-1{i:02}", i % 10))).unwrap();
     }
 
+    // Backups of read-only skill folders keep their permissions; they must still be removable.
+    let ro = backups.join("20200100T000000-100/ro");
+    fs::create_dir_all(&ro).unwrap();
+    fs::write(ro.join("f"), "x").unwrap();
+    fs::set_permissions(&ro, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+
     let inv = scan::scan(&cfg, &cfg.machines[0]).await.unwrap();
     let cur = inv.instructions.iter().find(|x| x.location == "codex-agents-md").unwrap().sha.clone();
     let last = match ops::write_instructions(&cfg, "local", "codex-agents-md", "v1\n", Some(&cur)).await.unwrap() {

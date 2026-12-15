@@ -74,7 +74,7 @@ pub const INSTRUCTIONS_STAMPS: &str = ".local/state/harness-manager/deployed";
 pub(crate) const BACKUP_FN: &str = r#"
 BKR="$H/.local/state/harness-manager/backups"
 BK="$BKR/$(date +%Y%m%dT%H%M%S)-$$"
-prune_backups() { ls -1 "$BKR" | sort -r | tail -n +11 | while read -r d; do rm -rf "$BKR/$d"; done; return 0; }
+prune_backups() { ls -1 "$BKR" | sort -r | tail -n +11 | while read -r d; do [ "$BKR/$d" = "$BK" ] || { chmod -R u+w "$BKR/$d"; rm -rf "$BKR/$d"; } 2>/dev/null; done; return 0; }
 backup() { mkdir -p "$BK$(dirname "$1")" && cp -pR "$1" "$BK$1" && printf 'BACKUP\t%s\n' "$BK$1" && prune_backups; }
 "#;
 
