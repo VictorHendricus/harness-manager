@@ -5,7 +5,7 @@ import { FLEET_AGENTS, type ScanState, copyKey, harnessInstalled, inventoryOf, m
 import { Modal } from "./Fleet";
 
 /** One instruction location on one machine that the source can be written to. */
-interface Target {
+export interface Target {
   key: string;
   machine: string;
   location: Location;
@@ -20,7 +20,7 @@ type Outcome = { ok: boolean; text: string };
  * Every instruction location the source can be synced to: existing files on any machine, and
  * missing files in locations read by a harness installed on that machine.
  */
-function syncTargets(setup: Setup, scans: Record<string, ScanState>, machine: string, source: InstructionFile): Target[] {
+export function syncTargets(setup: Setup, scans: Record<string, ScanState>, machine: string, source: InstructionFile): Target[] {
   const out: Target[] = [];
   for (const m of setup.machines) {
     const inv = inventoryOf(scans[m.id]);
