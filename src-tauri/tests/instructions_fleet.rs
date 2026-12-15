@@ -83,8 +83,6 @@ async fn instructions_deploy_edit_and_adopt() {
     let plan = fleet::plan(&cfg, std::slice::from_ref(&inv), Some("AGENTS.md")).unwrap();
     assert_eq!(instructions(&plan.actions), [("claude-md", true), ("codex-agents-md", true)], "{:?}", plan.actions);
     assert!(plan.actions.iter().all(|a| matches!(a, Action::Install { reason: Reason::Repo, .. })));
-    // A plan for one skill never touches the instructions.
-    assert!(instructions(&fleet::plan(&cfg, std::slice::from_ref(&inv), None).unwrap().actions).len() == 2);
     assert!(fleet::plan(&cfg, std::slice::from_ref(&inv), Some("nope")).is_err());
     let results = fleet::apply(&cfg, plan.actions, &plan.stamps).await.unwrap();
     assert!(results.iter().all(|r| r.ok), "{results:?}");

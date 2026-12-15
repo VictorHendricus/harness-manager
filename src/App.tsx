@@ -53,6 +53,15 @@ export default function App() {
     }
   }, []);
 
+  /** Instruction writes may have touched the fleet repo's agents/ folder: refresh its git status too. */
+  const rescanInstructions = useCallback(
+    async (machine: string) => {
+      await rescan(machine);
+      if (setup?.fleet) void refreshFleet(false);
+    },
+    [rescan, refreshFleet, setup],
+  );
+
   /** A machine was added to the config: pick it up and scan it. */
   const machineAdded = useCallback(
     async (m: Machine) => {
@@ -204,7 +213,7 @@ export default function App() {
             )}
           </div>
         ) : (
-          <InstructionsView setup={setup} scans={scans} onRescan={rescan} />
+          <InstructionsView setup={setup} scans={scans} onRescan={rescanInstructions} />
         )}
       </main>
       <FleetDialogHost ctx={fleet} dialog={dialog} onClose={() => setDialog(null)} />
