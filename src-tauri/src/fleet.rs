@@ -1,7 +1,11 @@
-//! Fleet repository: a git checkout whose skills folder is the desired state.
+//! Fleet repository: a git checkout whose skills folder and global instructions file
+//! (`agents/AGENTS.md`) are the desired state.
 //!
 //! The repo's skills folder is scanned like any other location (id [`FLEET`]) on the
-//! fleet machine. A skill's frontmatter may restrict it to some machines
+//! fleet machine, and its instructions file likewise (id [`FLEET_AGENTS`]). Deploying
+//! writes the instructions file to the instructions file of every installed harness,
+//! treating it like one more skill named [`INSTRUCTIONS`]: it is never removed, and has
+//! no per-machine targets. A skill's frontmatter may restrict it to some machines
 //! (`metadata.machines`); otherwise it belongs on every machine.
 //!
 //! Deploying makes every machine match: targeted machines get the repo version in a
@@ -11,7 +15,7 @@
 //! and is never overwritten unless the user says so.
 
 use crate::config::{Config, FleetInfo};
-use crate::harness::{self, FLEET, LocationKind};
+use crate::harness::{self, FLEET, FLEET_AGENTS, LocationKind};
 use crate::host::{Host, PRELUDE, sq};
 use crate::ops::{self, WriteOutcome};
 use crate::scan::{Inventory, SkillCopy};
@@ -21,6 +25,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// Name under which the global instructions file is planned and deployed, next to skills.
+pub const INSTRUCTIONS: &str = crate::config::INSTRUCTIONS_FILE;
+
+/// What a deploy item is: a skill folder, or the global instructions file.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Item {
+    #[default]
+    Skill,
+    Instructions,
+}
+
 fn info(cfg: &Config) -> Result<FleetInfo> {
     cfg.fleet_info().context("no [fleet] repository configured")
 }
@@ -28,6 +44,15 @@ fn info(cfg: &Config) -> Result<FleetInfo> {
 fn host(cfg: &Config, f: &FleetInfo) -> Result<Host> {
     Ok(Host::for_machine(cfg.machine(&f.machine)?))
 }
+
+/// Leaves the repo paths this app manages (skills and agents folders that hold files git
+/// knows or could add) in `$@`, so a pathspec for a missing or empty folder never fails.
+const PATHS: &str = r#"
+set --
+for p in "$SKILLS" "$AGENTS"; do
+  if [ -n "$(git ls-files -co --exclude-standard -- "$p" | head -n1)" ]; then set -- "$@" "$p"; fi
+done
+"#;
 
 const GIT_ENV: &str = r#"
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
@@ -58,13 +83,14 @@ pub struct FleetStatus {
     pub machine: String,
     pub path: String,
     pub skills_path: String,
+    pub agents_path: String,
     pub branch: String,
     pub head: String,
     pub head_subject: String,
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
-    /// Uncommitted changes inside the skills folder.
+    /// Uncommitted changes inside the skills folder or the agents folder.
     pub changes: Vec<Change>,
     /// Uncommitted changes elsewhere in the repo (not committed by this app).
     pub other_changes: u32,
@@ -97,9 +123,10 @@ git status --porcelain=v1 -uall | while IFS= read -r l; do printf 'C\t%s\t%s\n' 
         machine: f.machine.clone(),
         path: format!("~/{}", f.repo_rel),
         skills_path: format!("~/{}", f.skills_rel),
+        agents_path: format!("~/{}/{}", f.repo_rel, f.agents_sub),
         ..Default::default()
     };
-    let prefix = format!("{}/", f.skills_sub);
+    let prefixes = [format!("{}/", f.skills_sub), format!("{}/", f.agents_sub)];
     for line in String::from_utf8_lossy(&out).lines() {
         let p: Vec<&str> = line.splitn(3, '\t').collect();
         match p.as_slice() {
@@ -120,7 +147,7 @@ git status --porcelain=v1 -uall | while IFS= read -r l; do printf 'C\t%s\t%s\n' 
                 let path = path.trim_matches('"');
                 // Renames show as `old -> new`; judge by the new path.
                 let target = path.rsplit(" -> ").next().unwrap_or(path);
-                if target.starts_with(&prefix) {
+                if prefixes.iter().any(|p| target.starts_with(p.as_str())) {
                     st.changes.push(Change { code: code.to_string(), path: path.to_string() });
                 } else {
                     st.other_changes += 1;
@@ -141,9 +168,10 @@ pub struct GitResult {
 async fn git(cfg: &Config, body: &str) -> Result<GitResult> {
     let f = info(cfg)?;
     let script = format!(
-        "{PRELUDE}\nREPO={repo}\nSKILLS={skills}\n{GIT_ENV}\n{body}\n",
+        "{PRELUDE}\nREPO={repo}\nSKILLS={skills}\nAGENTS={agents}\n{GIT_ENV}\n{body}\n",
         repo = sq(&f.repo_rel),
         skills = sq(&f.skills_sub),
+        agents = sq(&f.agents_sub),
     );
     match host(cfg, &f)?.run(&script, Duration::from_secs(60)).await {
         Ok(out) => {
@@ -157,16 +185,18 @@ async fn git(cfg: &Config, body: &str) -> Result<GitResult> {
     }
 }
 
-/// Commit everything under the skills folder, optionally pushing.
+/// Commit everything under the skills and agents folders, optionally pushing.
 pub async fn commit(cfg: &Config, message: &str, push: bool) -> Result<GitResult> {
     if message.trim().is_empty() {
         bail!("commit message is empty");
     }
     let body = format!(
         r#"set -e
-git add -A -- "$SKILLS"
-if git diff --cached --quiet -- "$SKILLS"; then printf 'ERR\tNothing to commit'; exit 0; fi
-git commit -q -m {msg} -- "$SKILLS"
+{PATHS}
+[ $# -gt 0 ] || {{ printf 'ERR\tNothing to commit'; exit 0; }}
+git add -A -- "$@"
+if git diff --cached --quiet -- "$@"; then printf 'ERR\tNothing to commit'; exit 0; fi
+git commit -q -m {msg} -- "$@"
 c=$(git rev-parse --short HEAD)
 if [ {push} = 0 ]; then printf 'Committed %s' "$c"
 elif e=$(git push -q 2>&1); then printf 'Committed %s and pushed' "$c"
@@ -178,16 +208,20 @@ else printf 'ERR\tCommitted %s, but push failed: %s' "$c" "$(gerr "$e")"; fi
     git(cfg, &body).await
 }
 
-/// Diff of uncommitted changes under the skills folder (untracked files included),
+/// Diff of uncommitted changes under the skills and agents folders (untracked files included),
 /// computed against a throwaway index so the real index is untouched.
 pub async fn diff(cfg: &Config) -> Result<GitResult> {
     git(
         cfg,
-        r#"set -e
+        &format!(
+            r#"set -e
+{PATHS}
+[ $# -gt 0 ] || exit 0
 tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
 cp "$(git rev-parse --git-path index)" "$tmp" 2>/dev/null || :
-GIT_INDEX_FILE=$tmp git add -A -- "$SKILLS"
-GIT_INDEX_FILE=$tmp git diff --cached --no-color --no-ext-diff -- "$SKILLS" | head -c 600000"#,
+GIT_INDEX_FILE=$tmp git add -A -- "$@"
+GIT_INDEX_FILE=$tmp git diff --cached --no-color --no-ext-diff -- "$@" | head -c 600000"#
+        ),
     )
     .await
 }
@@ -227,6 +261,19 @@ pub async fn add(
     Ok(out)
 }
 
+/// Copy a machine's instructions file into the repo's `agents/AGENTS.md` (created when
+/// the repo has none). `expected` is the repo file's sha (`None` = it must not exist).
+/// Does not commit.
+pub async fn add_instructions(
+    cfg: &Config,
+    src_machine: &str,
+    src_location: &str,
+    expected: Option<&str>,
+) -> Result<WriteOutcome> {
+    let f = info(cfg)?;
+    ops::sync_instructions(cfg, src_machine, src_location, &f.machine, FLEET_AGENTS, expected).await
+}
+
 /// Rewrite a repo skill's target machines (empty = every machine).
 pub async fn set_targets(cfg: &Config, skill: &str, targets: &[String]) -> Result<WriteOutcome> {
     let f = info(cfg)?;
@@ -249,14 +296,19 @@ pub async fn set_targets(cfg: &Config, skill: &str, targets: &[String]) -> Resul
 pub enum Action {
     /// Copy the repo version to `machine`/`location`. `expected` = current tree (None = new).
     Install {
+        /// The skill's name, or [`INSTRUCTIONS`] for the instructions file.
         skill: String,
         machine: String,
         location: String,
+        /// Tree of the current copy, or sha of the current instructions file.
         expected: Option<String>,
         #[serde(default)]
         reason: Reason,
+        #[serde(default)]
+        item: Item,
     },
     /// Delete the copy at `machine`/`location` (the skill is not meant for that machine).
+    /// Instructions files are never removed.
     Remove { skill: String, machine: String, location: String, expected: String },
 }
 
@@ -275,6 +327,8 @@ pub enum Reason {
 /// the user overwrites it or adopts it as the new repo version.
 #[derive(Debug, Clone, Serialize)]
 pub struct Edited {
+    pub item: Item,
+    /// The skill's name, or [`INSTRUCTIONS`].
     pub skill: String,
     pub machine: String,
     pub location: String,
@@ -294,6 +348,8 @@ pub struct Edited {
 /// A copy that matches the repo but does not record it yet.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stamp {
+    #[serde(default)]
+    pub item: Item,
     pub skill: String,
     pub machine: String,
     pub location: String,
@@ -338,13 +394,20 @@ fn plan_with(cfg: &Config, invs: &[Inventory], only: Option<&str>, repo_tree: Op
         bail!("fleet machine {} was not scanned", f.machine);
     };
     let repo_dir = format!("{}/{}", fleet_inv.home, f.skills_rel);
+    let only_instructions = only == Some(INSTRUCTIONS);
     let repo: Vec<&SkillCopy> = fleet_inv
         .skills
         .iter()
-        .filter(|s| s.location == FLEET && only.is_none_or(|o| o == s.name))
+        .filter(|s| s.location == FLEET && !only_instructions && only.is_none_or(|o| o == s.name))
         .collect();
+    let repo_instructions = fleet_inv
+        .instructions
+        .iter()
+        .find(|i| i.location == FLEET_AGENTS)
+        .filter(|_| only.is_none() || only_instructions);
     if let Some(o) = only
         && repo.is_empty()
+        && repo_instructions.is_none()
     {
         bail!("{o} is not in the fleet repository");
     }
@@ -397,6 +460,7 @@ fn plan_with(cfg: &Config, invs: &[Inventory], only: Option<&str>, repo_tree: Op
                 if c.tree_sha == want {
                     if c.deployed.as_deref() != Some(want) {
                         stamps.push(Stamp {
+                            item: Item::Skill,
                             skill: r.name.clone(),
                             machine: m.id.clone(),
                             location: c.location.clone(),
@@ -411,9 +475,11 @@ fn plan_with(cfg: &Config, invs: &[Inventory], only: Option<&str>, repo_tree: Op
                         location: c.location.clone(),
                         expected: Some(c.tree_sha.clone()),
                         reason: Reason::Repo,
+                        item: Item::Skill,
                     });
                 } else {
                     edited.push(Edited {
+                        item: Item::Skill,
                         skill: r.name.clone(),
                         machine: m.id.clone(),
                         location: c.location.clone(),
@@ -443,7 +509,57 @@ fn plan_with(cfg: &Config, invs: &[Inventory], only: Option<&str>, repo_tree: Op
                     location: target.to_string(),
                     expected: None,
                     reason: Reason::Repo,
+                    item: Item::Skill,
                 });
+            }
+        }
+        if let Some(r) = repo_instructions {
+            let want = repo_tree.unwrap_or(&r.sha);
+            let mut seen = HashSet::new();
+            for h in &harnesses {
+                let Some(target) = h.instructions_install else { continue };
+                if !seen.insert(target) {
+                    continue;
+                }
+                let at = |sha: Option<String>| Action::Install {
+                    skill: INSTRUCTIONS.into(),
+                    machine: m.id.clone(),
+                    location: target.to_string(),
+                    expected: sha,
+                    reason: Reason::Repo,
+                    item: Item::Instructions,
+                };
+                let Some(c) = inv.instructions.iter().find(|i| i.location == target) else {
+                    actions.push(at(None));
+                    continue;
+                };
+                if c.sha == want {
+                    if c.deployed.as_deref() != Some(want) {
+                        stamps.push(Stamp {
+                            item: Item::Instructions,
+                            skill: INSTRUCTIONS.into(),
+                            machine: m.id.clone(),
+                            location: c.location.clone(),
+                            tree: c.sha.clone(),
+                        });
+                    }
+                } else if c.deployed.as_deref() == Some(c.sha.as_str()) {
+                    // Still the version deployed here: the repo moved on.
+                    actions.push(at(Some(c.sha.clone())));
+                } else {
+                    edited.push(Edited {
+                        item: Item::Instructions,
+                        skill: INSTRUCTIONS.into(),
+                        machine: m.id.clone(),
+                        location: c.location.clone(),
+                        tree: c.sha.clone(),
+                        deployed: c.deployed.clone(),
+                        repo_tree: want.to_string(),
+                        repo_changed: c.deployed.as_deref().is_some_and(|d| d != want),
+                        targets: None,
+                        adopt: Vec::new(),
+                    });
+                }
             }
         }
     }
@@ -464,6 +580,9 @@ pub async fn apply(cfg: &Config, actions: Vec<Action>, stamps: &[Stamp]) -> Resu
     let mut results = Vec::new();
     for a in actions {
         let r = match &a {
+            Action::Install { item: Item::Instructions, machine, location, expected, .. } => {
+                ops::sync_instructions(cfg, &f.machine, FLEET_AGENTS, machine, location, expected.as_deref()).await
+            }
             Action::Install { skill, machine, location, expected, .. } => {
                 ops::sync_skill(cfg, &f.machine, FLEET, skill, machine, location, expected.as_deref()).await
             }
@@ -487,9 +606,17 @@ pub async fn apply(cfg: &Config, actions: Vec<Action>, stamps: &[Stamp]) -> Resu
 /// Record copies that already match the repo as deployed. Bookkeeping only: a machine
 /// that cannot be reached just keeps showing its copies as unrecorded.
 pub async fn write_stamps(cfg: &Config, stamps: &[Stamp]) {
-    let mut by_machine: std::collections::BTreeMap<&str, Vec<_>> = Default::default();
+    let mut skills: std::collections::BTreeMap<&str, Vec<_>> = Default::default();
+    let mut files: std::collections::BTreeMap<&str, Vec<_>> = Default::default();
     for s in stamps {
-        by_machine.entry(&s.machine).or_default().push((s.location.clone(), s.skill.clone(), s.tree.clone()));
+        match s.item {
+            Item::Skill => skills.entry(&s.machine).or_default().push((s.location.clone(), s.skill.clone(), s.tree.clone())),
+            Item::Instructions => files.entry(&s.machine).or_default().push((s.location.clone(), s.tree.clone())),
+        }
     }
-    futures::future::join_all(by_machine.iter().map(|(m, items)| ops::stamp_skills(cfg, m, items))).await;
+    futures::future::join(
+        futures::future::join_all(skills.iter().map(|(m, items)| ops::stamp_skills(cfg, m, items))),
+        futures::future::join_all(files.iter().map(|(m, items)| ops::stamp_instructions(cfg, m, items))),
+    )
+    .await;
 }

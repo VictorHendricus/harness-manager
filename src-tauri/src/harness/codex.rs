@@ -16,6 +16,9 @@ impl HarnessAdapter for Codex {
     fn skills_install(&self) -> Option<&'static str> {
         Some("codex-skills")
     }
+    fn instructions_install(&self) -> Option<&'static str> {
+        Some("codex-agents-md")
+    }
     fn global_locations(&self) -> Vec<LocationSpec> {
         vec![
             LocationSpec {

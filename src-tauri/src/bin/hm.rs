@@ -5,9 +5,11 @@
 //!   hm script          print the scan script (debugging)
 //!   hm sync <skill> <machine>:<location>   copy that copy over every differing copy
 //!   hm fleet           fleet repo status and deploy plan
-//!   hm deploy [skill]  apply the deploy plan (copies edited on a machine are skipped)
+//!   hm deploy [skill]  apply the deploy plan (copies edited on a machine are skipped);
+//!                      `hm deploy AGENTS.md` deploys only the global instructions
 //!   hm promote <skill> <machine>[:<location>]  make a machine's copy the repo version,
-//!                      commit it and deploy it everywhere
+//!                      commit it and deploy it everywhere (`AGENTS.md` is the repo's
+//!                      global instructions file, `agents/AGENTS.md`)
 //!   hm find <query>     search the skills registry
 //!   hm fetch <source>   stage a registry source for review (does not import)
 //!   hm outdated         compare repo skills that record a source with that source now
@@ -157,7 +159,7 @@ async fn main() -> anyhow::Result<()> {
         "fleet" | "deploy" => {
             let st = fleet::status(&cfg, false).await?;
             println!(
-                "{} on {}: {} @ {} ({} skill changes uncommitted, ahead {}, behind {})",
+                "{} on {}: {} @ {} ({} skill/agents changes uncommitted, ahead {}, behind {})",
                 st.path, st.machine, st.branch, st.head, st.changes.len(), st.ahead, st.behind
             );
             let only = std::env::args().nth(2);
@@ -321,6 +323,9 @@ async fn promote(cfg: &Config, invs: &[harness_manager_lib::scan::Inventory]) ->
         None => (at.as_str(), None),
     };
     let inv = invs.iter().find(|i| i.machine == machine).ok_or_else(|| anyhow::anyhow!("{machine} was not scanned"))?;
+    if skill == fleet::INSTRUCTIONS {
+        return promote_instructions(cfg, invs, &f, inv, location).await;
+    }
     let repo = invs
         .iter()
         .find(|i| i.machine == f.machine)
@@ -347,7 +352,7 @@ async fn promote(cfg: &Config, invs: &[harness_manager_lib::scan::Inventory]) ->
     } else {
         let before = fleet::status(cfg, false).await?;
         if !before.changes.is_empty() {
-            anyhow::bail!("the repo's skills folder has uncommitted changes; commit or discard them first");
+            anyhow::bail!("the repo's skills or agents folder has uncommitted changes; commit or discard them first");
         }
         let targets = repo.frontmatter.as_ref().and_then(|fm| fm.machines.clone()).unwrap_or_default();
         match fleet::add(cfg, machine, &src.location, skill, Some(&targets), Some(&repo.tree_sha)).await? {
@@ -371,11 +376,68 @@ async fn promote(cfg: &Config, invs: &[harness_manager_lib::scan::Inventory]) ->
     Ok(())
 }
 
+/// `hm promote AGENTS.md <machine>[:<location>]`: the same for the global instructions file.
+async fn promote_instructions(
+    cfg: &Config,
+    invs: &[harness_manager_lib::scan::Inventory],
+    f: &harness_manager_lib::config::FleetInfo,
+    inv: &harness_manager_lib::scan::Inventory,
+    location: Option<&str>,
+) -> anyhow::Result<()> {
+    let machine = &inv.machine;
+    let repo = invs
+        .iter()
+        .find(|i| i.machine == f.machine)
+        .and_then(|i| i.instructions.iter().find(|x| x.location == harness::FLEET_AGENTS));
+    let copies: Vec<_> = inv
+        .instructions
+        .iter()
+        .filter(|x| x.location != harness::FLEET_AGENTS && location.is_none_or(|l| l == x.location))
+        .collect();
+    let mut shas: Vec<&str> = copies.iter().map(|c| c.sha.as_str()).collect();
+    shas.sort();
+    shas.dedup();
+    let src = match (copies.first(), shas.len()) {
+        (None, _) => anyhow::bail!("{machine} has no instructions file{}", location.map(|l| format!(" in {l}")).unwrap_or_default()),
+        (Some(c), 1) => c,
+        _ => anyhow::bail!(
+            "{machine} has differing instructions files; name one: {}",
+            copies.iter().map(|c| format!("{machine}:{}", c.location)).collect::<Vec<_>>().join(", ")
+        ),
+    };
+    if repo.is_some_and(|r| r.sha == src.sha) {
+        println!("{machine}:{} already matches the repo; deploying it.", src.location);
+    } else {
+        let before = fleet::status(cfg, false).await?;
+        if !before.changes.is_empty() {
+            anyhow::bail!("the repo's skills or agents folder has uncommitted changes; commit or discard them first");
+        }
+        match fleet::add_instructions(cfg, machine, &src.location, repo.map(|r| r.sha.as_str())).await? {
+            harness_manager_lib::ops::WriteOutcome::Ok { .. } => {}
+            harness_manager_lib::ops::WriteOutcome::Conflict { .. } => anyhow::bail!("the repo copy changed since the scan; run it again"),
+        }
+        commit(cfg, &before, &format!("Update {} from {machine}", fleet::INSTRUCTIONS)).await?;
+    }
+    let (invs, errs) = harness_manager_lib::scan_all(cfg).await;
+    for e in errs {
+        eprintln!("ERROR {e}");
+    }
+    let plan = fleet::plan(cfg, &invs, Some(fleet::INSTRUCTIONS))?;
+    for w in &plan.warnings {
+        println!("warning: {w}");
+    }
+    print_edited(&plan.edited);
+    for r in fleet::apply(cfg, plan.actions, &plan.stamps).await? {
+        println!("{} {} {}", if r.ok { "ok  " } else { "FAIL" }, serde_json::to_string(&r.action)?, r.message);
+    }
+    Ok(())
+}
+
 /// Commit (and push when there is an upstream), unless the skills folder already had
 /// uncommitted changes before this command: those are not ours to commit.
 async fn commit(cfg: &Config, before: &fleet::FleetStatus, message: &str) -> anyhow::Result<()> {
     if !before.changes.is_empty() {
-        println!("The repo's skills folder had uncommitted changes, so this change is left uncommitted too.");
+        println!("The repo's skills or agents folder had uncommitted changes, so this change is left uncommitted too.");
         return Ok(());
     }
     let r = fleet::commit(cfg, message, before.upstream.is_some()).await?;

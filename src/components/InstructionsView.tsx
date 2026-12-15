@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type InstructionFile, type Setup, api, relTime } from "../api";
+import { type InstructionFile, type Location, type Setup, api, relTime } from "../api";
 import { type ScanState, copyKey, harnessNames, inventoryOf, machineLabel } from "../model";
 import { CodeEditor, DiffView } from "./Code";
 import { Modal } from "./Fleet";
@@ -12,6 +12,8 @@ interface Ref {
   file: InstructionFile;
 }
 const refKey = (r: Ref) => copyKey(r.machine, r.file.location);
+/** Who uses a file: its harnesses, or "fleet repo" for the repo's own copy. */
+const readers = (setup: Setup, loc: Location) => (loc.consumers.length ? harnessNames(setup, loc) : "fleet repo");
 
 export function InstructionsView(props: {
   setup: Setup;
@@ -78,7 +80,7 @@ export function InstructionsView(props: {
                       {created.some((f) => f.key === refKey(r) && f.sha === r.file.sha) && <span className="tag">new</span>}
                     </div>
                     <div className="muted small">
-                      ~{Math.round(r.file.size / 4).toLocaleString()} tokens · {harnessNames(setup, loc)}
+                      ~{Math.round(r.file.size / 4).toLocaleString()} tokens · {readers(setup, loc)}
                       {r.file.lints.length > 0 && <span className="tag err">{r.file.lints.length}</span>}
                     </div>
                   </button>
@@ -190,7 +192,7 @@ function InstructionDetail(props: {
         <div className="min0">
           <h2>{loc.label}</h2>
           <div className="muted small" style={{ marginTop: 4 }}>
-            {machineLabel(setup, cur.machine)} · read by {harnessNames(setup, loc)} · {(cur.file.size / 1024).toFixed(1)} KB · ~
+            {machineLabel(setup, cur.machine)} · {loc.consumers.length ? `read by ${harnessNames(setup, loc)}` : "fleet repo, deployed to every machine"} · {(cur.file.size / 1024).toFixed(1)} KB · ~
             {Math.round(cur.file.size / 4).toLocaleString()} tokens · changed {relTime(cur.file.mtime)}
           </div>
         </div>
@@ -342,8 +344,7 @@ function DeleteInstructionDialog(props: {
       }
     >
       <p className="muted small">
-        Delete <code className="mono">{loc.label}</code> on <b>{machineLabel(setup, machine)}</b> (read by{" "}
-        {harnessNames(setup, loc)}). The file is backed up to <code>~/.local/state/harness-manager/backups/</code> on{" "}
+        Delete <code className="mono">{loc.label}</code> on <b>{machineLabel(setup, machine)}</b> ({loc.consumers.length ? `read by ${harnessNames(setup, loc)}` : "the fleet repo copy"}). The file is backed up to <code>~/.local/state/harness-manager/backups/</code> on{" "}
         {machineLabel(setup, machine)} first.
       </p>
       {error && <div className="notice err flush">{error}</div>}

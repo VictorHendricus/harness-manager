@@ -15,6 +15,7 @@ export interface HarnessInfo {
   name: string;
   binaries: string[];
   skills_install: string | null;
+  instructions_install: string | null;
 }
 
 export interface Machine {
@@ -36,12 +37,15 @@ export interface FleetInfo {
   repo_rel: string;
   skills_sub: string;
   skills_rel: string;
+  agents_sub: string;
+  agents_file_rel: string;
 }
 
 export interface FleetStatus {
   machine: string;
   path: string;
   skills_path: string;
+  agents_path: string;
   branch: string;
   head: string;
   head_subject: string;
@@ -59,18 +63,24 @@ export interface GitResult {
   message: string;
 }
 
+/** What a deploy item is. Instructions: the repo's global instructions file, named AGENTS.md. */
+export type FleetItem = "skill" | "instructions";
+
 export type FleetAction =
-  | { kind: "install"; skill: string; machine: string; location: string; expected: string | null; reason?: "repo" | "overwrite" }
+  | { kind: "install"; skill: string; machine: string; location: string; expected: string | null; reason?: "repo" | "overwrite"; item?: FleetItem }
   | { kind: "remove"; skill: string; machine: string; location: string; expected: string };
 
 /** A copy edited on its machine since it was deployed: deploy leaves it alone. */
 export interface EditedCopy {
+  item: FleetItem;
+  /** Skill name, or AGENTS.md for the instructions file. */
   skill: string;
   machine: string;
   location: string;
   tree: string;
   /** Repo version last deployed there; null = no deploy record. */
   deployed: string | null;
+  /** Tree of the repo skill, or sha of the repo instructions file. */
   repo_tree: string;
   /** The repo also changed since this copy was deployed. */
   repo_changed: boolean;
@@ -80,6 +90,7 @@ export interface EditedCopy {
 }
 
 export interface FleetStamp {
+  item?: FleetItem;
   skill: string;
   machine: string;
   location: string;
@@ -118,6 +129,8 @@ export interface InstructionFile {
   sha: string;
   mtime: number;
   size: number;
+  /** Repo version last deployed here (instructions deployed by the fleet). */
+  deployed?: string | null;
   content: string;
   lints: string[];
 }
@@ -228,6 +241,9 @@ export const api = {
     targets: string[] | null;
     expectedTree: string | null;
   }) => invoke<WriteOutcome>("fleet_add", args),
+  /** Copy a machine's instructions file into the repo's agents/AGENTS.md. `expected`: sha of the repo file, null = none yet. */
+  fleetAddInstructions: (args: { srcMachine: string; srcLocation: string; expected: string | null }) =>
+    invoke<WriteOutcome>("fleet_add_instructions", args),
   fleetSetTargets: (skill: string, targets: string[]) => invoke<WriteOutcome>("fleet_set_targets", { skill, targets }),
   fleetPlan: (only: string | null) => invoke<FleetPlan>("fleet_plan", { only }),
   fleetApply: (actions: FleetAction[], stamps: FleetStamp[] = []) => invoke<ActionResult[]>("fleet_apply", { actions, stamps }),

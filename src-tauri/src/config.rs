@@ -13,6 +13,7 @@
 //! [fleet]                  # optional: a git repo that defines which skills go where
 //! path = "~/fleet"         # repo checkout, relative to $HOME on the fleet machine
 //! skills = "skills"        # skills folder inside the repo (default "skills")
+//! agents = "agents"        # folder with the global instructions, AGENTS.md (default "agents")
 //! machine = "laptop"       # where the checkout lives (default: the local machine)
 //!
 //! [updates]
@@ -46,6 +47,8 @@ pub struct FleetConfig {
     #[serde(default)]
     pub skills: Option<String>,
     #[serde(default)]
+    pub agents: Option<String>,
+    #[serde(default)]
     pub machine: Option<String>,
 }
 
@@ -59,7 +62,14 @@ pub struct FleetInfo {
     pub skills_sub: String,
     /// Skills folder relative to `$HOME`.
     pub skills_rel: String,
+    /// Folder holding the global instructions inside the repo, relative to the repo.
+    pub agents_sub: String,
+    /// The repo's instructions file ([`INSTRUCTIONS_FILE`] in the agents folder), relative to `$HOME`.
+    pub agents_file_rel: String,
 }
+
+/// Name of the global instructions file in the fleet repo's agents folder.
+pub const INSTRUCTIONS_FILE: &str = "AGENTS.md";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MachineConfig {
@@ -214,10 +224,21 @@ impl Config {
         };
         let repo_rel = clean(&f.path);
         let skills_sub = clean(f.skills.as_deref().unwrap_or("skills"));
-        if repo_rel.is_empty() || repo_rel.starts_with('/') || repo_rel.split('/').any(|c| c == "..") {
+        let escapes = |p: &str| p.starts_with('/') || p.split('/').any(|c| c == "..");
+        let agents_sub = clean(f.agents.as_deref().unwrap_or("agents"));
+        // A folder that is empty or leaves the repo is never used for the instructions.
+        let agents_sub = if agents_sub.is_empty() || escapes(&agents_sub) { "agents".to_string() } else { agents_sub };
+        if repo_rel.is_empty() || escapes(&repo_rel) {
             return None;
         }
-        Some(FleetInfo { skills_rel: format!("{repo_rel}/{skills_sub}"), machine, repo_rel, skills_sub })
+        Some(FleetInfo {
+            skills_rel: format!("{repo_rel}/{skills_sub}"),
+            agents_file_rel: format!("{repo_rel}/{agents_sub}/{INSTRUCTIONS_FILE}"),
+            machine,
+            repo_rel,
+            skills_sub,
+            agents_sub,
+        })
     }
 
     pub fn machine(&self, id: &str) -> Result<&MachineConfig> {

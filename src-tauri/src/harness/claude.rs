@@ -16,6 +16,9 @@ impl HarnessAdapter for ClaudeCode {
     fn skills_install(&self) -> Option<&'static str> {
         Some("claude-skills")
     }
+    fn instructions_install(&self) -> Option<&'static str> {
+        Some("claude-md")
+    }
     fn global_locations(&self) -> Vec<LocationSpec> {
         vec![
             LocationSpec {

@@ -21,6 +21,9 @@ impl HarnessAdapter for Antigravity {
     fn skills_install(&self) -> Option<&'static str> {
         Some("antigravity-skills")
     }
+    fn instructions_install(&self) -> Option<&'static str> {
+        Some("antigravity-agents-md")
+    }
     fn global_locations(&self) -> Vec<LocationSpec> {
         vec![
             LocationSpec {

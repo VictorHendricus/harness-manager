@@ -175,8 +175,30 @@ export async function installMockIfBrowser() {
               });
           }
         }
+        // The repo's instructions file (agents/AGENTS.md), deployed like one more skill.
+        type F = { location: string; sha: string; deployed?: string | null };
+        const repoFile = (repoInv?.instructions ?? []).find((f: F) => f.location === "fleet-agents") as F | undefined;
+        if (repoFile && (!a.only || a.only === "AGENTS.md")) {
+          const targets = new Set((fx.setup.harnesses as { instructions_install: string | null }[]).map((h) => h.instructions_install));
+          const files: [string, F][] = fx.inventories.flatMap((inv: { machine: string; instructions?: F[] }) =>
+            (inv.instructions ?? []).filter((f) => targets.has(f.location)).map((f) => [inv.machine, f] as [string, F]),
+          );
+          const fileInstall = (machine: string, f: F) => ({ kind: "install", item: "instructions", skill: "AGENTS.md", machine, location: f.location, expected: f.sha, reason: "repo" });
+          for (const [machine, f] of files) {
+            if (f.sha === repoFile.sha) {
+              if (f.deployed !== f.sha) stamps.push({ item: "instructions", skill: "AGENTS.md", machine, location: f.location, tree: f.sha });
+            } else if (f.deployed === f.sha) actions.push(fileInstall(machine, f));
+            else
+              edited.push({
+                item: "instructions", skill: "AGENTS.md", machine, location: f.location, tree: f.sha, deployed: f.deployed ?? null,
+                repo_tree: repoFile.sha, repo_changed: !!f.deployed && f.deployed !== repoFile.sha, targets: null,
+                adopt: files.filter(([m, o]) => !(m === machine && o.location === f.location) && o.sha !== f.sha && o.deployed === o.sha).map(([m, o]) => fileInstall(m, o)),
+              });
+          }
+        }
         return { actions, edited, stamps, warnings: [] };
       }
+      case "fleet_add_instructions":
       case "fleet_add":
         await delay(400);
         return { status: "ok", sha: "", backup: null };

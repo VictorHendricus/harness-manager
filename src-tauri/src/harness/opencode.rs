@@ -16,6 +16,9 @@ impl HarnessAdapter for OpenCode {
     fn skills_install(&self) -> Option<&'static str> {
         Some("opencode-skills")
     }
+    fn instructions_install(&self) -> Option<&'static str> {
+        Some("opencode-agents-md")
+    }
     fn global_locations(&self) -> Vec<LocationSpec> {
         vec![
             LocationSpec {
