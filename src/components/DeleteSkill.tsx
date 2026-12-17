@@ -26,7 +26,8 @@ export function DeleteSkillDialog(props: {
 
   const keyOf = (c: CopyRef) => copyKey(c.machine, c.copy.location);
   const chosen = row.copies.filter((c) => picked.has(keyOf(c)));
-  const repoCopy = row.copies.find((c) => c.copy.location === FLEET);
+  const allPicked = chosen.length === row.copies.length;
+  const repoCopy =row.copies.find((c) => c.copy.location === FLEET);
   const repoKept = !!repoCopy && !picked.has(keyOf(repoCopy)) && chosen.length > 0;
 
   function toggle(c: CopyRef) {
@@ -83,6 +84,15 @@ export function DeleteSkillDialog(props: {
             <span className="muted small">
               {chosen.length} cop{chosen.length === 1 ? "y" : "ies"} selected
             </span>
+            {row.copies.length > 1 && (
+              <button
+                className="link small"
+                disabled={busy}
+                onClick={() => setPicked(allPicked ? new Set() : new Set(row.copies.map(keyOf)))}
+              >
+                {allPicked ? "Deselect all" : "Select all"}
+              </button>
+            )}
             <div className="sp" />
             <button onClick={props.onClose}>Cancel</button>
             <button className="danger" disabled={busy || chosen.length === 0} onClick={run}>
