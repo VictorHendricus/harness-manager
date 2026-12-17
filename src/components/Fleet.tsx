@@ -431,7 +431,7 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
       // Machines left out of nothing: afterwards they hold the repo's current commit.
       const partial = new Set(rows.filter((r) => !runs(r) && !(r.edit && choiceOf(r.edit) === "adopt")).map((r) => r.action.machine));
       // Only machines this plan saw: one that failed to scan is not up to date.
-      const complete = only ? [] : plan.scanned.filter((m) => !partial.has(m));
+      let complete = only ? [] : plan.scanned.filter((m) => !partial.has(m));
       if (adopting.length) {
         for (const e of adopting) {
           setBusy(`Taking ${e.skill} from ${machineLabel(setup, e.machine)}…`);
@@ -448,13 +448,15 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
         // edited again meanwhile conflicts instead of being lost.
         // A taken copy can still differ from the commit (the repo keeps its own targets in
         // SKILL.md); its content was approved, so bring it in line too.
-        const taken = new Set(adopting.map(keyOf));
+        // Expect the tree that was taken, so an edit made since then conflicts.
+        const taken = new Map(adopting.map((e) => [keyOf(e), e.tree]));
         actions = [
           ...next.actions.filter((a) => !skipped.has(keyOf(a))),
           ...edited.filter((e) => choiceOf(e) === "overwrite").map(overwriteOf),
-          ...next.edited.filter((e) => taken.has(keyOf(e))).map(overwriteOf),
+          ...next.edited.filter((e) => taken.has(keyOf(e))).map((e) => ({ ...overwriteOf(e), expected: taken.get(keyOf(e))! })),
         ];
         stamps = next.stamps;
+        complete = complete.filter((m) => next.scanned.includes(m));
       }
       setBusy("Applying…");
       const r = await api.fleetApply(actions, stamps, complete);
