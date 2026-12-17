@@ -170,8 +170,7 @@ export function InstallStackDialog(props: { setup: Setup; scans: Record<string, 
       written = plan.map((p) => ({ skill: p.skill, machine: p.machine, location: p.location, ok: false, message: String(e) }));
     }
     const results = spread(written);
-    const names = wants.map((w) => w.name).join(", ");
-    finish(results, await settle(props.fleet, results, `Add ${names} from stack "${file.stack.name}"`));
+    finish(results, await settle(props.fleet, results));
   }
 
   const preview = skills.find((s) => s.name === shown) ?? null;

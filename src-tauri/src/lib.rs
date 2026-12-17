@@ -11,6 +11,7 @@ pub mod stack;
 pub mod update;
 
 use config::{Config, MachineConfig};
+use harness::{FLEET, FLEET_AGENTS};
 use serde::Serialize;
 
 /// Errors cross the IPC boundary as plain strings.
@@ -18,6 +19,36 @@ type CmdResult<T> = Result<T, String>;
 
 fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
+}
+
+/// Which part of the fleet repo a write at `machine`/`location` touched, if any.
+fn repo_path(cfg: &Config, machine: &str, location: &str, skill: Option<&str>) -> Option<String> {
+    let f = cfg.fleet_info()?;
+    if f.machine != machine {
+        return None;
+    }
+    match (location, skill) {
+        (FLEET, Some(s)) => Some(fleet::skill_path(&f, s)),
+        (FLEET_AGENTS, _) => Some(fleet::agents_path(&f)),
+        _ => None,
+    }
+}
+
+/// Every change hm makes in the fleet repo becomes a local commit of just the paths it
+/// touched. The write already happened, so a failed commit is reported, not raised.
+async fn autocommit(cfg: &Config, message: &str, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    match fleet::autocommit(cfg, message, &paths).await {
+        Ok(r) if !r.ok => eprintln!("autocommit \"{message}\": {}", r.message),
+        Err(e) => eprintln!("autocommit \"{message}\": {e:#}"),
+        _ => {}
+    }
+}
+
+fn written(o: &ops::WriteOutcome) -> bool {
+    matches!(o, ops::WriteOutcome::Ok { .. })
 }
 
 #[derive(Serialize)]
@@ -117,9 +148,13 @@ async fn write_instructions(
     expected: Option<String>,
 ) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    ops::write_instructions(&cfg, &machine, &location, &content, expected.as_deref())
+    let out = ops::write_instructions(&cfg, &machine, &location, &content, expected.as_deref())
         .await
-        .map_err(err)
+        .map_err(err)?;
+    if written(&out) {
+        autocommit(&cfg, "Edit AGENTS.md", repo_path(&cfg, &machine, &location, None).into_iter().collect()).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -129,7 +164,11 @@ async fn remove_instructions(
     expected: String,
 ) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    ops::remove_instructions(&cfg, &machine, &location, &expected).await.map_err(err)
+    let out = ops::remove_instructions(&cfg, &machine, &location, &expected).await.map_err(err)?;
+    if written(&out) {
+        autocommit(&cfg, "Delete AGENTS.md", repo_path(&cfg, &machine, &location, None).into_iter().collect()).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -141,9 +180,14 @@ async fn write_skill_md(
     expected: Option<String>,
 ) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    ops::write_skill_md(&cfg, &machine, &location, &skill, &content, expected.as_deref())
+    let out = ops::write_skill_md(&cfg, &machine, &location, &skill, &content, expected.as_deref())
         .await
-        .map_err(err)
+        .map_err(err)?;
+    if written(&out) {
+        let paths = repo_path(&cfg, &machine, &location, Some(&skill)).map(|p| format!("{p}/SKILL.md")).into_iter().collect();
+        autocommit(&cfg, &format!("Edit {skill}"), paths).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -154,7 +198,14 @@ async fn create_skill(
     targets: Vec<ops::NewTarget>,
 ) -> CmdResult<Vec<ops::CreateResult>> {
     let cfg = Config::load().map_err(err)?;
-    ops::create_skill(&cfg, &name, &description, &body, &targets).await.map_err(err)
+    let out = ops::create_skill(&cfg, &name, &description, &body, &targets).await.map_err(err)?;
+    let paths = out
+        .iter()
+        .filter(|r| r.ok)
+        .filter_map(|r| repo_path(&cfg, &r.machine, &r.location, Some(&name)))
+        .collect();
+    autocommit(&cfg, &format!("Add {name}"), paths).await;
+    Ok(out)
 }
 
 #[tauri::command]
@@ -168,7 +219,7 @@ async fn sync_skill(
     expected_tree: Option<String>,
 ) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    ops::sync_skill(
+    let out = ops::sync_skill(
         &cfg,
         &src_machine,
         &src_location,
@@ -178,7 +229,12 @@ async fn sync_skill(
         expected_tree.as_deref(),
     )
     .await
-    .map_err(err)
+    .map_err(err)?;
+    if written(&out) {
+        let paths = repo_path(&cfg, &dst_machine, &dst_location, Some(&skill)).into_iter().collect();
+        autocommit(&cfg, &format!("Take {skill} from {src_machine}"), paths).await;
+    }
+    Ok(out)
 }
 
 /// Scan every machine; failures become warnings.
@@ -220,11 +276,36 @@ async fn fleet_push() -> CmdResult<fleet::GitResult> {
 }
 
 #[tauri::command]
-async fn fleet_pull() -> CmdResult<fleet::GitResult> {
+async fn fleet_pull(prefer: Option<fleet::Prefer>) -> CmdResult<fleet::GitResult> {
     let cfg = Config::load().map_err(err)?;
-    fleet::pull(&cfg).await.map_err(err)
+    fleet::pull_with(&cfg, prefer).await.map_err(err)
 }
 
+#[tauri::command]
+async fn fleet_log(limit: Option<u32>) -> CmdResult<fleet::History> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::log(&cfg, limit.unwrap_or(100)).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_show(id: String) -> CmdResult<Vec<fleet::FileChange>> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::show(&cfg, &id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_incoming() -> CmdResult<fleet::Incoming> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::incoming(&cfg).await.map_err(err)
+}
+
+#[tauri::command]
+async fn fleet_revert(id: String) -> CmdResult<fleet::GitResult> {
+    let cfg = Config::load().map_err(err)?;
+    fleet::revert(&cfg, &id).await.map_err(err)
+}
+
+/// Commit the given repo paths (relative to the repo) that changed outside hm.
 #[tauri::command]
 async fn fleet_add(
     src_machine: String,
@@ -234,9 +315,13 @@ async fn fleet_add(
     expected_tree: Option<String>,
 ) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    fleet::add(&cfg, &src_machine, &src_location, &skill, targets.as_deref(), expected_tree.as_deref())
+    let out = fleet::add(&cfg, &src_machine, &src_location, &skill, targets.as_deref(), expected_tree.as_deref())
         .await
-        .map_err(err)
+        .map_err(err)?;
+    if written(&out) && let Some(f) = cfg.fleet_info() {
+        autocommit(&cfg, &format!("Take {skill} from {src_machine}"), vec![fleet::skill_path(&f, &skill)]).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -246,13 +331,22 @@ async fn fleet_add_instructions(
     expected: Option<String>,
 ) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    fleet::add_instructions(&cfg, &src_machine, &src_location, expected.as_deref()).await.map_err(err)
+    let out = fleet::add_instructions(&cfg, &src_machine, &src_location, expected.as_deref()).await.map_err(err)?;
+    if written(&out) && let Some(f) = cfg.fleet_info() {
+        autocommit(&cfg, &format!("Take AGENTS.md from {src_machine}"), vec![fleet::agents_path(&f)]).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
 async fn fleet_set_targets(skill: String, targets: Vec<String>) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    fleet::set_targets(&cfg, &skill, &targets).await.map_err(err)
+    let out = fleet::set_targets(&cfg, &skill, &targets).await.map_err(err)?;
+    if written(&out) && let Some(f) = cfg.fleet_info() {
+        let to = if targets.is_empty() { "every machine".to_string() } else { targets.join(", ") };
+        autocommit(&cfg, &format!("Deploy {skill} to {to}"), vec![fleet::skill_md_path(&f, &skill)]).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -265,9 +359,25 @@ async fn fleet_plan(only: Option<String>) -> CmdResult<fleet::Plan> {
 }
 
 #[tauri::command]
-async fn fleet_apply(actions: Vec<fleet::Action>, stamps: Option<Vec<fleet::Stamp>>) -> CmdResult<Vec<fleet::ActionResult>> {
+async fn fleet_apply(
+    actions: Vec<fleet::Action>,
+    stamps: Option<Vec<fleet::Stamp>>,
+    complete: Option<Vec<String>>,
+) -> CmdResult<Vec<fleet::ActionResult>> {
     let cfg = Config::load().map_err(err)?;
-    fleet::apply(&cfg, actions, &stamps.unwrap_or_default()).await.map_err(err)
+    let results = fleet::apply(&cfg, actions, &stamps.unwrap_or_default()).await.map_err(err)?;
+    // A machine whose whole plan was deployed without errors now holds HEAD.
+    let done: Vec<String> = complete
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| results.iter().all(|r| r.action.machine() != m || r.ok))
+        .collect();
+    if !done.is_empty()
+        && let Err(e) = fleet::record_deployed(&cfg, &done).await
+    {
+        eprintln!("record deploy: {e:#}");
+    }
+    Ok(results)
 }
 
 #[tauri::command]
@@ -278,7 +388,12 @@ async fn remove_skill(
     expected_tree: String,
 ) -> CmdResult<ops::WriteOutcome> {
     let cfg = Config::load().map_err(err)?;
-    ops::remove_skill(&cfg, &machine, &location, &skill, &expected_tree).await.map_err(err)
+    let out = ops::remove_skill(&cfg, &machine, &location, &skill, &expected_tree).await.map_err(err)?;
+    if written(&out) {
+        let paths = repo_path(&cfg, &machine, &location, Some(&skill)).into_iter().collect();
+        autocommit(&cfg, &format!("Delete {skill}"), paths).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -311,7 +426,13 @@ async fn registry_import(
     targets: Vec<String>,
 ) -> CmdResult<Vec<registry::ImportResult>> {
     let cfg = Config::load().map_err(err)?;
-    registry::import(&cfg, &id, &source, &items, &targets).await.map_err(err)
+    let out = registry::import(&cfg, &id, &source, &items, &targets).await.map_err(err)?;
+    if let Some(f) = cfg.fleet_info() {
+        let ok: Vec<&str> = out.iter().filter(|r| r.ok).map(|r| r.name.as_str()).collect();
+        let paths = ok.iter().map(|n| fleet::skill_path(&f, n)).collect();
+        autocommit(&cfg, &format!("Install {} from {source}", ok.join(", ")), paths).await;
+    }
+    Ok(out)
 }
 
 /// Compare every repo skill that records a source with that source now.
@@ -328,7 +449,11 @@ async fn registry_outdated() -> CmdResult<Vec<registry::Outdated>> {
 #[tauri::command]
 async fn registry_attach(name: String, source: String, id: String, write: bool) -> CmdResult<registry::Attached> {
     let cfg = Config::load().map_err(err)?;
-    registry::attach(&cfg, &name, &source, &id, write).await.map_err(err)
+    let out = registry::attach(&cfg, &name, &source, &id, write).await.map_err(err)?;
+    if write && let Some(f) = cfg.fleet_info() {
+        autocommit(&cfg, &format!("Track {name} from {source}"), vec![fleet::skill_md_path(&f, &name)]).await;
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -355,7 +480,15 @@ fn stack_read(content: String) -> CmdResult<stack::Preview> {
 #[tauri::command]
 async fn stack_install(content: String, items: Vec<stack::InstallItem>) -> CmdResult<Vec<stack::InstallResult>> {
     let cfg = Config::load().map_err(err)?;
-    stack::install(&cfg, &content, &items).await.map_err(err)
+    let out = stack::install(&cfg, &content, &items).await.map_err(err)?;
+    let ok: Vec<&stack::InstallResult> = out
+        .iter()
+        .filter(|r| r.ok && repo_path(&cfg, &r.machine, &r.location, Some(&r.skill)).is_some())
+        .collect();
+    let names: Vec<&str> = ok.iter().map(|r| r.skill.as_str()).collect();
+    let paths = ok.iter().filter_map(|r| repo_path(&cfg, &r.machine, &r.location, Some(&r.skill))).collect();
+    autocommit(&cfg, &format!("Install {} from a stack", names.join(", ")), paths).await;
+    Ok(out)
 }
 
 #[tauri::command]
@@ -412,6 +545,10 @@ pub fn run() {
             fleet_set_targets,
             fleet_plan,
             fleet_apply,
+            fleet_log,
+            fleet_show,
+            fleet_incoming,
+            fleet_revert,
             registry_search,
             registry_fetch,
             registry_import,

@@ -129,8 +129,8 @@ export function DeleteSkillDialog(props: {
           </div>
           {repoKept && (
             <div className="notice warn flush">
-              The repo copy is not selected, so the next Deploy will install this skill again. Tick it to delete the skill everywhere,
-              then commit the removal.
+              The repo copy is not selected, so the next Deploy will install this skill again. Tick it to delete the skill everywhere
+              (the repo removal is a local commit).
             </div>
           )}
           <div className="muted small">Copies that changed on the machine since the last scan are skipped, with a message.</div>

@@ -243,6 +243,363 @@ else git rebase --abort >/dev/null 2>&1; printf 'ERR\tPull failed: %s' "$(gerr "
     .await
 }
 
+/// Pull, and when a local commit and an incoming one change the same lines, keep
+/// `prefer`'s side instead of stopping (`None`: stop and leave the repo as it was).
+pub async fn pull_with(cfg: &Config, prefer: Option<Prefer>) -> Result<GitResult> {
+    // During a rebase "ours" is the upstream and "theirs" the local commit being replayed.
+    let x = match prefer {
+        None => "",
+        Some(Prefer::Mine) => "-X theirs",
+        Some(Prefer::Remote) => "-X ours",
+    };
+    git(
+        cfg,
+        &format!(
+            r#"if e=$(git pull -q --rebase --autostash {x} 2>&1); then
+  # Restoring uncommitted changes can clash with what came in; git then leaves markers.
+  u=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+  if [ -n "$u" ]; then printf 'ERR\tPulled, but uncommitted changes clash with it in: %s. Fix the conflict markers in the repo.' "$u"
+  else printf 'Up to date at %s' "$(git rev-parse --short HEAD)"; fi
+else git rebase --abort >/dev/null 2>&1; printf 'ERR\tPull failed: %s' "$(gerr "$e")"; fi"#
+        ),
+    )
+    .await
+}
+
+/// Which side wins where a local commit and an incoming one changed the same lines.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Prefer {
+    Mine,
+    Remote,
+}
+
+/// Path of a skill folder inside the repo.
+pub fn skill_path(f: &FleetInfo, skill: &str) -> String {
+    format!("{}/{}", f.skills_sub, skill)
+}
+
+/// Path of a skill's SKILL.md inside the repo, for writes that touch only that file.
+pub fn skill_md_path(f: &FleetInfo, skill: &str) -> String {
+    format!("{}/SKILL.md", skill_path(f, skill))
+}
+
+/// Path of the global instructions file inside the repo.
+pub fn agents_path(f: &FleetInfo) -> String {
+    format!("{}/{}", f.agents_sub, INSTRUCTIONS)
+}
+
+/// Commit `paths` (relative to the repo) if they changed, and nothing else: changes made
+/// to other files outside this app stay uncommitted. Local only, never pushes.
+pub async fn autocommit(cfg: &Config, message: &str, paths: &[String]) -> Result<GitResult> {
+    if message.trim().is_empty() || paths.is_empty() {
+        bail!("nothing to commit");
+    }
+    let list: Vec<String> = paths.iter().map(|p| sq(p)).collect();
+    let body = format!(
+        r#"set --
+for p in {list}; do
+  if [ -n "$(git ls-files -co --exclude-standard -- "$p" | head -n1)" ]; then set -- "$@" "$p"; fi
+done
+[ $# -gt 0 ] || {{ printf 'Nothing to commit'; exit 0; }}
+git add -A -- "$@" || {{ printf 'ERR\tgit add failed'; exit 0; }}
+if git diff --cached --quiet -- "$@"; then printf 'Nothing to commit'; exit 0; fi
+if e=$(git commit -q -m {msg} -- "$@" 2>&1); then printf 'Committed %s' "$(git rev-parse --short HEAD)"
+else printf 'ERR\tCommit failed: %s' "$(gerr "$e")"; fi
+"#,
+        list = list.join(" "),
+        msg = sq(message.trim()),
+    );
+    git(cfg, &body).await
+}
+
+/// One commit in the repo's history.
+#[derive(Debug, Serialize, Clone, Default)]
+pub struct LogEntry {
+    pub id: String,
+    pub short: String,
+    pub time: i64,
+    pub author: String,
+    pub subject: String,
+    /// On the upstream branch already (false when there is no upstream).
+    pub pushed: bool,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct History {
+    pub commits: Vec<LogEntry>,
+    /// Upstream branch name, e.g. `origin/main`.
+    pub upstream: Option<String>,
+    /// Full id of the upstream's head commit.
+    pub upstream_head: Option<String>,
+    /// Commit each machine was last fully deployed from, by machine id.
+    pub machines: std::collections::BTreeMap<String, String>,
+}
+
+/// Where the commit each machine was last fully deployed from is kept, on the fleet machine.
+const DEPLOYED_COMMITS: &str = ".local/state/harness-manager/deployed-commit";
+
+fn parse_log(text: &str, out: &mut Vec<LogEntry>) {
+    for line in text.lines() {
+        let p: Vec<&str> = line.splitn(6, '\t').collect();
+        match p.as_slice() {
+            ["COMMIT", id, short, time, author, subject] => out.push(LogEntry {
+                id: id.to_string(),
+                short: short.to_string(),
+                time: time.parse().unwrap_or(0),
+                author: author.to_string(),
+                subject: subject.to_string(),
+                ..Default::default()
+            }),
+            [f] if !f.is_empty() => {
+                if let Some(c) = out.last_mut() {
+                    c.files.push(f.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Split script output at the first line that is exactly `marker`.
+fn split_at_line<'a>(text: &'a str, marker: &str) -> (&'a str, &'a str) {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end_matches('\n') == marker {
+            return (&text[..at], &text[at + line.len()..]);
+        }
+        at += line.len();
+    }
+    (text, "")
+}
+
+const LOG_FMT: &str = "COMMIT%x09%H%x09%h%x09%ct%x09%an%x09%s";
+
+/// The newest `limit` commits, which of them are pushed, and where each machine is.
+pub async fn log(cfg: &Config, limit: u32) -> Result<History> {
+    let r = git(
+        cfg,
+        &format!(
+            r#"git rev-parse -q --verify HEAD >/dev/null || exit 0
+if up=$(git rev-parse --abbrev-ref --symbolic-full-name '@{{u}}' 2>/dev/null); then
+  printf 'UP\t%s\t%s\n' "$up" "$(git rev-parse '@{{u}}')"
+  git rev-list '@{{u}}..HEAD' | sed 's/^/LOCAL\t/'
+fi
+d="$H/{DEPLOYED_COMMITS}"
+if [ -d "$d" ]; then for f in "$d"/*; do [ -f "$f" ] && printf 'AT\t%s\t%s\n' "${{f##*/}}" "$(head -n1 "$f")"; done; fi
+echo LOG
+git log -n {limit} --format='{LOG_FMT}' --name-only"#
+        ),
+    )
+    .await?;
+    if !r.ok {
+        bail!("{}", r.message);
+    }
+    let mut h = History::default();
+    let mut local = HashSet::new();
+    let (head, body) = split_at_line(&r.message, "LOG");
+    for line in head.lines() {
+        let p: Vec<&str> = line.splitn(3, '\t').collect();
+        match p.as_slice() {
+            ["UP", up, id] => {
+                h.upstream = Some(up.to_string());
+                h.upstream_head = Some(id.to_string());
+            }
+            ["LOCAL", id] => {
+                local.insert(id.to_string());
+            }
+            ["AT", m, id] => {
+                h.machines.insert(m.to_string(), id.to_string());
+            }
+            _ => {}
+        }
+    }
+    parse_log(body, &mut h.commits);
+    for c in &mut h.commits {
+        c.pushed = h.upstream.is_some() && !local.contains(&c.id);
+    }
+    Ok(h)
+}
+
+/// Remember that `machines` were deployed from the repo's current commit.
+pub async fn record_deployed(cfg: &Config, machines: &[String]) -> Result<()> {
+    if machines.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = machines.iter().map(|m| sq(m)).collect();
+    let paths = match cfg.fleet_info() {
+        Some(f) => format!("{} {}", sq(&f.skills_sub), sq(&f.agents_sub)),
+        None => return Ok(()),
+    };
+    let r = git(
+        cfg,
+        &format!(
+            r#"c=$(git rev-parse HEAD) || exit 0
+# Deploy copied the working tree: it equals HEAD only if nothing there is uncommitted.
+[ -z "$(git status --porcelain -- {paths})" ] || exit 0
+d="$H/{DEPLOYED_COMMITS}"; mkdir -p "$d"
+for m in {list}; do printf '%s\n' "$c" > "$d/$m"; done"#,
+            list = list.join(" "),
+            paths = paths,
+        ),
+    )
+    .await?;
+    if !r.ok {
+        bail!("{}", r.message);
+    }
+    Ok(())
+}
+
+/// One file's two versions, for the diff view. `None` = the file does not exist on that side.
+#[derive(Debug, Serialize, Default)]
+pub struct FileChange {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// Not text: no content is sent.
+    pub binary: bool,
+}
+
+/// Files under the skills and agents folders changed between `from` and `to`
+/// (revisions, evaluated in the repo), with both versions. Script fragment.
+fn changes_script(from: &str, to: &str) -> String {
+    format!(
+        r#"git diff --name-only --no-renames {from} {to} -- "$SKILLS" "$AGENTS" | head -n 200 | while IFS= read -r p; do
+  printf 'FILE\t%s\n' "$p"
+  if git cat-file -e {from}:"$p" 2>/dev/null; then printf 'A\t%s\n' "$(git show {from}:"$p" | head -c 300000 | b64)"; fi
+  if git cat-file -e {to}:"$p" 2>/dev/null; then printf 'B\t%s\n' "$(git show {to}:"$p" | head -c 300000 | b64)"; fi
+done"#
+    )
+}
+
+fn parse_changes(text: &str) -> Vec<FileChange> {
+    use base64::Engine;
+    let dec = |b: &str| -> (Option<String>, bool) {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b.trim()).unwrap_or_default();
+        if bytes.contains(&0) {
+            return (None, true);
+        }
+        match String::from_utf8(bytes) {
+            Ok(s) => (Some(s), false),
+            Err(_) => (None, true),
+        }
+    };
+    let mut out: Vec<FileChange> = Vec::new();
+    for line in text.lines() {
+        let Some((tag, rest)) = line.split_once('\t') else { continue };
+        match tag {
+            "FILE" => out.push(FileChange { path: rest.to_string(), ..Default::default() }),
+            "A" | "B" => {
+                let Some(f) = out.last_mut() else { continue };
+                let (content, binary) = dec(rest);
+                f.binary |= binary;
+                let content = if f.binary { Some(String::new()) } else { content };
+                if tag == "A" { f.before = content } else { f.after = content }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What one commit changed under the skills and agents folders.
+pub async fn show(cfg: &Config, id: &str) -> Result<Vec<FileChange>> {
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.is_empty() {
+        bail!("not a commit id: {id}");
+    }
+    let r = git(
+        cfg,
+        &format!(
+            "ID={id}\nPARENT=$(git rev-parse -q --verify \"$ID^\" 2>/dev/null || git hash-object -t tree /dev/null)\n{}",
+            changes_script("\"$PARENT\"", "\"$ID\"")
+        ),
+    )
+    .await?;
+    if !r.ok {
+        bail!("{}", r.message);
+    }
+    Ok(parse_changes(&r.message))
+}
+
+/// What a Pull would bring in: the upstream commits this repo lacks, every file they
+/// change (this repo's version and the upstream one), and the files local unpushed
+/// commits changed too.
+#[derive(Debug, Serialize, Default)]
+pub struct Incoming {
+    pub upstream: Option<String>,
+    pub commits: Vec<LogEntry>,
+    pub files: Vec<FileChange>,
+    /// Paths changed both upstream and in local commits that are not pushed.
+    pub conflicts: Vec<String>,
+    /// Local commits not on the upstream yet.
+    pub unpushed: u32,
+}
+
+pub async fn incoming(cfg: &Config) -> Result<Incoming> {
+    let r = git(
+        cfg,
+        &format!(
+            r#"up=$(git rev-parse --abbrev-ref --symbolic-full-name '@{{u}}' 2>/dev/null) || {{ printf 'NOUP\n'; exit 0; }}
+printf 'UP\t%s\n' "$up"
+printf 'UNPUSHED\t%s\n' "$(git rev-list --count '@{{u}}..HEAD')"
+BASE=$(git merge-base HEAD '@{{u}}')
+git diff --name-only "$BASE" HEAD -- "$SKILLS" "$AGENTS" | sed 's/^/MINE\t/'
+git diff --name-only "$BASE" '@{{u}}' -- "$SKILLS" "$AGENTS" | sed 's/^/THEIRS\t/'
+git log --format='{LOG_FMT}' --name-only 'HEAD..@{{u}}' | sed 's/^/L\t/'
+echo CHANGES
+{}"#,
+            changes_script("HEAD", "'@{u}'")
+        ),
+    )
+    .await?;
+    if !r.ok {
+        bail!("{}", r.message);
+    }
+    let mut inc = Incoming::default();
+    let (head, body) = split_at_line(&r.message, "CHANGES");
+    let (mut mine, mut theirs) = (HashSet::new(), Vec::new());
+    let mut log_text = String::new();
+    for line in head.lines() {
+        let Some((tag, rest)) = line.split_once('\t') else { continue };
+        match tag {
+            "UP" => inc.upstream = Some(rest.to_string()),
+            "UNPUSHED" => inc.unpushed = rest.parse().unwrap_or(0),
+            "MINE" => {
+                mine.insert(rest.to_string());
+            }
+            "THEIRS" => theirs.push(rest.to_string()),
+            "L" => {
+                log_text.push_str(rest);
+                log_text.push('\n');
+            }
+            _ => {}
+        }
+    }
+    parse_log(&log_text, &mut inc.commits);
+    for c in &mut inc.commits {
+        c.pushed = true;
+    }
+    inc.conflicts = theirs.into_iter().filter(|p| mine.contains(p)).collect();
+    inc.files = parse_changes(body);
+    Ok(inc)
+}
+
+/// Add a commit that undoes `id`. A revert that does not apply cleanly changes nothing.
+pub async fn revert(cfg: &Config, id: &str) -> Result<GitResult> {
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.is_empty() {
+        bail!("not a commit id: {id}");
+    }
+    git(
+        cfg,
+        &format!(
+            r#"if e=$(git revert --no-edit {id} 2>&1); then printf 'Committed %s' "$(git rev-parse --short HEAD)"
+else git revert --abort >/dev/null 2>&1; printf 'ERR\tRevert failed: %s' "$(printf '%s' "$e" | sed '/^hint:/d' | tr '\n' ' ')"; fi"#
+        ),
+    )
+    .await
+}
+
 /// Copy a skill from a machine into the repo, optionally rewriting its targets
 /// (`Some(empty)` = every machine). Does not commit.
 pub async fn add(
@@ -362,6 +719,8 @@ pub struct Plan {
     pub edited: Vec<Edited>,
     pub stamps: Vec<Stamp>,
     pub warnings: Vec<String>,
+    /// Machines scanned for this plan; others are left out of it.
+    pub scanned: Vec<String>,
 }
 
 pub fn targets_machine(targets: Option<&Vec<String>>, machine: &str, label: &str) -> bool {
@@ -563,7 +922,7 @@ fn plan_with(cfg: &Config, invs: &[Inventory], only: Option<&str>, repo_tree: Op
             }
         }
     }
-    Ok(Plan { actions, edited, stamps, warnings })
+    Ok(Plan { actions, edited, stamps, warnings, scanned: invs.iter().map(|i| i.machine.clone()).collect() })
 }
 
 #[derive(Debug, Serialize)]
@@ -571,6 +930,14 @@ pub struct ActionResult {
     pub action: Action,
     pub ok: bool,
     pub message: String,
+}
+
+impl Action {
+    pub fn machine(&self) -> &str {
+        match self {
+            Action::Install { machine, .. } | Action::Remove { machine, .. } => machine,
+        }
+    }
 }
 
 /// Run planned actions, then record `stamps`. Each action re-checks the target's hash,

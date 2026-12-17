@@ -44,7 +44,6 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<string | null>(null);
   const [targets, setTargets] = useState<string[] | null>(null);
-  const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -68,7 +67,6 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
     setPicked(new Set());
     setPreview(null);
     setTargets(null);
-    setMessage("");
   }
 
   function backToResults() {
@@ -107,10 +105,6 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
   }, []);
 
   const chosen = useMemo(() => fetched?.skills.filter((c) => picked.has(c.name)) ?? [], [fetched, picked]);
-  const defaultMessage = fetched
-    ? `${chosen.some((c) => ctx.repo[c.name]) ? "Update" : "Install"} ${chosen.length === 1 ? chosen[0].name : `${chosen.length} skills`} from ${sourceRepo(fetched.source)}`
-    : "";
-  const msg = message || defaultMessage;
   const empty = targets !== null && targets.length === 0;
 
   async function install(commit: boolean) {
@@ -133,12 +127,6 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
       }
       if (!commit) {
         props.onClose();
-        return;
-      }
-      const c = await api.fleetCommit(msg, !!ctx.status?.upstream);
-      await ctx.refresh();
-      if (!c.ok) {
-        setErr(`Added to the repo, but the commit failed: ${c.message}`);
         return;
       }
       ctx.open({ kind: "deploy", only: chosen.length === 1 ? chosen[0].name : null });
@@ -168,10 +156,10 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
           {fetched && (
             <>
               <button disabled={busy !== null || !chosen.length || empty} onClick={() => install(false)}>
-                {busy === "add" ? "Adding…" : "Add to repo only"}
+                {busy === "add" ? "Adding…" : "Add to repo"}
               </button>
-              <button className="primary" disabled={busy !== null || !chosen.length || empty || !msg.trim()} onClick={() => install(true)}>
-                {busy === "commit" ? "Working…" : "Commit & deploy…"}
+              <button className="primary" disabled={busy !== null || !chosen.length || empty} onClick={() => install(true)}>
+                {busy === "commit" ? "Working…" : "Add & deploy…"}
               </button>
             </>
           )}
@@ -323,8 +311,7 @@ export function RegistryDialog(props: { ctx: FleetCtx; source?: string; only?: s
           </div>
           <div className="field-label">Install on</div>
           <TargetPicker setup={ctx.setup} value={targets} onChange={setTargets} />
-          <div className="field-label">Commit message</div>
-          <input className="text-input" value={msg} onChange={(e) => setMessage(e.target.value)} />
+          <p className="muted small">Adding saves the skills in the repo as a local commit. Machines get them when you deploy.</p>
         </>
       )}
     </Modal>

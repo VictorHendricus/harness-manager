@@ -308,7 +308,6 @@ button.link:hover { text-decoration: underline; }
 .drawer:not(.expanded) .copy-list { flex-wrap: nowrap; overflow-x: auto; }
 .drawer:not(.expanded) .copy-item { flex: none; }
 .drawer:not(.expanded) .copies > .section-label { display: none; }
-.skills-view:has(.drawer) .fleet-bar { display: none; }
 @media (max-height: 720px) {
   .skills-view:has(.drawer) .view-heading { display: none; }
   .skills-view:has(.drawer) .toolbar { padding-top: 8px; }
@@ -646,3 +645,84 @@ button.link-btn:hover { color: var(--text); }
 .deployed-row { display: grid; grid-template-columns: 90px 1fr auto 44px; gap: 10px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); }
 .source-empty { display: flex; flex-direction: column; gap: 8px; max-width: 520px; text-align: left; }
 .source-empty .deployed-row { border: 1px solid var(--border); border-radius: var(--radius); }
+
+/* ---------- status bar (every view) ---------- */
+.main > * { min-height: 0; }
+.main > :not(.status-bar) { flex: 1; height: auto; }
+.status-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; padding: 7px 14px;
+  border-bottom: 1px solid var(--border); background: var(--bg);
+}
+.repo-path { font-size: 12px; color: var(--muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-btn { cursor: pointer; font: inherit; font-size: 11px; }
+.pill-btn:hover:not(:disabled) { background: var(--warn-soft); filter: brightness(0.97); }
+button.small-btn { font-size: 12px; padding: 2px 9px; }
+.callout { background: var(--sunken); color: var(--text); border-left: 3px solid var(--accent); font-size: 12.5px; }
+.flush-x { margin-left: 0; margin-right: 0; }
+
+/* ---------- add skill menu ---------- */
+.menu-wrap { position: relative; }
+.menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 270px; display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 4px;
+}
+.menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; border: 0; text-align: left; padding: 7px 10px; }
+.menu b { font-weight: 600; }
+
+/* ---------- one diff view ---------- */
+.diff-note { background: var(--sunken); color: var(--muted); }
+.diff-box { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; height: 60vh; display: flex; flex-direction: column; }
+.diff-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.diff-pane.multi { display: grid; grid-template-columns: minmax(160px, 220px) 1fr; }
+.diff-pane.multi > .file-list { border-right: 1px solid var(--border); overflow: auto; }
+.diff-pane > .fill { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.diff-path { padding: 4px 12px; border-bottom: 1px solid var(--border); }
+
+/* ---------- deploy plan ---------- */
+.verb-cell { display: inline-flex; align-items: center; gap: 6px; }
+.verb-cell input { margin: 0; accent-color: var(--accent); }
+.v-edited { color: var(--warn); } .v-overwrite { color: var(--err); }
+.plan-row.off { opacity: 0.5; }
+.plan-row.off .verb { text-decoration: line-through; }
+.edited-plan-row { background: color-mix(in oklab, var(--warn-soft) 55%, transparent); grid-template-columns: 62px minmax(120px, 1fr) auto auto; }
+
+/* ---------- repo skill panel ---------- */
+.repo-skill { padding: 2px 20px 8px; display: flex; flex-direction: column; gap: 6px; }
+.repo-skill .fp-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.repo-skill .chips { gap: 6px; }
+.repo-skill .chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 6px; border-radius: 99px;
+  border: 1px solid color-mix(in oklab, var(--mc) 40%, transparent); color: var(--muted); font-weight: 500;
+}
+.repo-skill .chip.on { color: var(--mc); background: color-mix(in oklab, var(--mc) 10%, transparent); border-color: var(--mc); }
+.chip-check { display: inline-block; width: 10px; font-size: 10px; }
+.edited-banner { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* ---------- instructions: deployed copies ---------- */
+button.deployed-row.clickable { width: 100%; text-align: left; background: transparent; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+button.deployed-row.clickable:hover { background: var(--hover); }
+
+/* ---------- history ---------- */
+.history-view { display: flex; flex-direction: column; overflow: auto; }
+.history-view .view-heading { flex-wrap: wrap; }
+.commit-list { display: flex; flex-direction: column; padding: 0 18px 24px; }
+.commit { display: flex; align-items: stretch; gap: 10px; border-bottom: 1px solid var(--border); }
+button.commit { background: transparent; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; text-align: left; padding: 0; }
+.rail { flex: none; width: 12px; position: relative; }
+.rail::before { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--border-strong); }
+.rail::after { content: ""; position: absolute; left: 1px; top: 15px; width: 10px; height: 10px; border-radius: 50%; background: var(--panel); border: 2px solid var(--muted); box-sizing: border-box; }
+.rail.pushed::after { background: var(--accent); border-color: var(--accent); }
+.rail.local::after { border-color: var(--accent); }
+.rail.remote::after { border-color: var(--warn); border-style: dashed; }
+.commit-main {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 6px;
+  background: transparent; border: 0; border-radius: 0; text-align: left;
+}
+.commit-subject { font-weight: 500; }
+.commit-tags { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-left: 6px; }
+.at-tag { font-size: 10.5px; padding: 0 6px; border-radius: 99px; border: 1px solid var(--border-strong); color: var(--muted); font-weight: 600; }
+.at-tag.machine { color: var(--mc); border-color: color-mix(in oklab, var(--mc) 50%, transparent); }
+.commit > .small-btn { align-self: center; }
+.pull-commits { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; max-height: 22vh; overflow: auto; flex: none; }
+.pull-commit { display: grid; grid-template-columns: 64px 1fr auto; gap: 10px; padding: 5px 10px; border-bottom: 1px solid var(--border); }
+.pull-commit:last-child { border-bottom: 0; }

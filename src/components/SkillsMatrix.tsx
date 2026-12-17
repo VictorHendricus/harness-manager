@@ -19,6 +19,7 @@ import {
 import { BulkAddDialog, BulkRemoveDialog } from "./BulkSkills";
 import { ShareStackDialog } from "./Stack";
 import type { FleetCtx } from "./Fleet";
+import { openCopyDiff } from "./Diff";
 
 export interface SkillSelection {
   name: string;
@@ -32,14 +33,65 @@ type Bulk = "add" | "remove" | "share";
 const MARK: Record<CellState, string> = { ok: "✓", outdated: "↻", edited: "≠", missing: "+", stray: "−", na: "", local: "", empty: "" };
 const CELL_TITLE: Record<CellState, string> = {
   ok: "Matches the repo",
-  outdated: "An older repo version: Deploy updates it",
-  edited: "Edited on this machine: Deploy leaves it alone until you choose",
+  outdated: "An older repo version: Deploy updates it. Click to see the diff",
+  edited: "Edited on this machine: Deploy overwrites it (backed up first). Click to see the diff",
   missing: "Missing: Deploy installs it",
-  stray: "Installed, but the skill does not target this machine: Deploy removes it",
+  stray: "Installed, but the skill does not target this machine: Deploy removes it. Click to see it",
   na: "Not for this machine",
   local: "Installed, not tracked in the repo",
   empty: "",
 };
+
+/** Matrix states whose click shows the repo-vs-machine diff rather than opening the skill. */
+const DIFF_STATES = new Set<CellState>(["outdated", "edited", "stray", "missing"]);
+
+/** "＋ Add skill": write a new one, install from skills.sh, or install a .skillstack file. */
+function AddMenu(props: { fleet: FleetCtx; onNew: () => void }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [open]);
+  const pick = (fn: () => void) => () => {
+    setOpen(false);
+    fn();
+  };
+  return (
+    <div className="menu-wrap">
+      <button
+        className="primary"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(!open);
+        }}
+      >
+        ＋ Add skill ▾
+      </button>
+      {open && (
+        <div className="menu" role="menu" onClick={(e) => e.stopPropagation()}>
+          <button role="menuitem" onClick={pick(props.onNew)}>
+            <b>New skill</b>
+            <span className="muted small">Write one from scratch</span>
+          </button>
+          {props.fleet.setup.fleet && (
+            <button role="menuitem" onClick={pick(() => props.fleet.open({ kind: "registry" }))}>
+              <b>From skills.sh</b>
+              <span className="muted small">Search the registry or paste a GitHub source</span>
+            </button>
+          )}
+          <button role="menuitem" onClick={pick(() => props.fleet.open({ kind: "stack" }))}>
+            <b>From a .skillstack file</b>
+            <span className="muted small">Install a shared set of skills</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function SkillsMatrix(props: {
   setup: Setup;
@@ -90,6 +142,7 @@ export function SkillsMatrix(props: {
   const fleetRows = shown.filter((r) => r.row.repo);
   const localRows = shown.filter((r) => !r.row.repo);
   const hasFleet = !!setup.fleet;
+  const tracked = Object.values(props.fleet.repo).some((r) => r.copy.frontmatter?.source);
   /** Rows in the order they are drawn, for shift-click ranges and "select all". */
   const visible = [...(hasFleet ? fleetRows : []), ...localRows].map((r) => r.row.name);
   // Selected skills that still exist (a bulk delete can remove a skill entirely).
@@ -128,8 +181,16 @@ export function SkillsMatrix(props: {
     <div className={`matrix-wrap${picked.length ? " has-bulk" : ""}`}>
       <header className="view-heading">
         <h1>Skills</h1>
-        <button onClick={() => props.fleet.open({ kind: "stack" })}>Install stack…</button>
-        <button className="primary" onClick={props.onNew}>＋ New skill</button>
+        {hasFleet && (
+          <button
+            disabled={!tracked}
+            onClick={() => props.fleet.open({ kind: "updates" })}
+            title={tracked ? "Check every skill with a recorded source for a newer version" : "No skill records its source yet"}
+          >
+            Updates
+          </button>
+        )}
+        <AddMenu fleet={props.fleet} onNew={props.onNew} />
       </header>
       <div className="toolbar">
         <input ref={search} type="search" aria-label="Find a skill" className="search" placeholder="Find a skill   /" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -159,7 +220,7 @@ export function SkillsMatrix(props: {
           <span className="s outdated">↻</span> older version, deploy updates
         </span>
         <span>
-          <span className="s edited">≠</span> edited on machine
+          <span className="s edited">≠</span> edited on machine, deploy overwrites
         </span>
         <span>
           <span className="s missing">+</span> missing, deploy installs
@@ -352,7 +413,13 @@ function Row(props: {
             <button
               className={`cell-btn${active ? " active" : ""}`}
               title={`${CELL_TITLE[cell.state]}${where ? `\n${where}` : ""}`}
-              onClick={() => props.onSelect({ name: row.name, machine: target.machine, location: target.copy.location })}
+              onClick={() => {
+                if (setup.fleet && DIFF_STATES.has(cell.state)) {
+                  const x = (row.repo && cell.copies.find((y) => y.copy.tree_sha !== row.repo!.copy.tree_sha)) || cell.copies[0];
+                  const at = x ? { machine: x.machine, location: x.copy.location } : { machine: c.machine, location: c.locations[0]?.id ?? "" };
+                  openCopyDiff(props.fleet, { item: "skill", skill: row.name, ...at }, cell.state);
+                } else props.onSelect({ name: row.name, machine: target.machine, location: target.copy.location });
+              }}
             >
               <span className={`s ${cell.state}`}>{MARK[cell.state]}</span>
             </button>
