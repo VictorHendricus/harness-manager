@@ -105,6 +105,46 @@ export interface FleetPlan {
   warnings: string[];
 }
 
+/** One commit in the fleet repo. */
+export interface LogEntry {
+  id: string;
+  short: string;
+  /** Unix seconds. */
+  time: number;
+  author: string;
+  subject: string;
+  /** Already on the upstream branch. */
+  pushed: boolean;
+  files: string[];
+}
+
+export interface History {
+  commits: LogEntry[];
+  upstream: string | null;
+  upstream_head: string | null;
+  /** Commit each machine was last fully deployed from. */
+  machines: Record<string, string>;
+}
+
+/** Both versions of a changed file; null = absent on that side. */
+export interface FileChange {
+  path: string;
+  before: string | null;
+  after: string | null;
+  binary: boolean;
+}
+
+export interface Incoming {
+  upstream: string | null;
+  commits: LogEntry[];
+  files: FileChange[];
+  /** Changed upstream and in local commits that are not pushed. */
+  conflicts: string[];
+  unpushed: number;
+}
+
+export type Prefer = "mine" | "remote";
+
 export interface ActionResult {
   action: FleetAction;
   ok: boolean;
@@ -232,7 +272,12 @@ export const api = {
   removeSkill: (machine: string, location: string, skill: string, expectedTree: string) =>
     invoke<WriteOutcome>("remove_skill", { machine, location, skill, expectedTree }),
   fleetPush: () => invoke<GitResult>("fleet_push"),
-  fleetPull: () => invoke<GitResult>("fleet_pull"),
+  /** `prefer`: which side wins where both changed the same lines (null = stop instead). */
+  fleetPull: (prefer: Prefer | null = null) => invoke<GitResult>("fleet_pull", { prefer }),
+  fleetLog: (limit = 100) => invoke<History>("fleet_log", { limit }),
+  fleetShow: (id: string) => invoke<FileChange[]>("fleet_show", { id }),
+  fleetIncoming: () => invoke<Incoming>("fleet_incoming"),
+  fleetRevert: (id: string) => invoke<GitResult>("fleet_revert", { id }),
   /** `targets`: null = keep the copied frontmatter, [] = every machine. */
   fleetAdd: (args: {
     srcMachine: string;
@@ -246,7 +291,9 @@ export const api = {
     invoke<WriteOutcome>("fleet_add_instructions", args),
   fleetSetTargets: (skill: string, targets: string[]) => invoke<WriteOutcome>("fleet_set_targets", { skill, targets }),
   fleetPlan: (only: string | null) => invoke<FleetPlan>("fleet_plan", { only }),
-  fleetApply: (actions: FleetAction[], stamps: FleetStamp[] = []) => invoke<ActionResult[]>("fleet_apply", { actions, stamps }),
+  /** `complete`: machines whose whole plan is in `actions`; they are recorded as being at the repo's commit. */
+  fleetApply: (actions: FleetAction[], stamps: FleetStamp[] = [], complete: string[] = []) =>
+    invoke<ActionResult[]>("fleet_apply", { actions, stamps, complete }),
   updateCheck: () => invoke<UpdateInfo>("update_check"),
   updateInstall: (tag: string) => invoke<{ ok: boolean; log: string }>("update_install", { tag }),
   updateRelaunch: () => invoke<void>("update_relaunch"),

@@ -253,3 +253,39 @@ export function targetsText(setup: Setup, targets: string[] | null) {
   const labels = targets.map((t) => setup.machines.find((m) => m.id === t.toLowerCase() || m.label.toLowerCase() === t.toLowerCase())?.label ?? t);
   return labels.length === 1 ? `${labels[0]} only` : labels.join(", ");
 }
+
+/**
+ * Copies Deploy would change, counted once per copy (two harnesses reading one folder
+ * share it), and how many of them were edited on their machine.
+ */
+export function pendingSkills(setup: Setup, scans: Record<string, ScanState>) {
+  const cols = columns(setup, scans);
+  const seen = new Set<string>();
+  let edited = 0;
+  for (const row of skillRows(setup, scans)) {
+    if (!row.repo) continue;
+    cols.forEach((col) => {
+      const cell = fleetCell(setup, row, col);
+      if (cell.state === "missing") {
+        seen.add(`${row.name}\u0000${col.machine}\u0000+`);
+        return;
+      }
+      if (cell.state !== "outdated" && cell.state !== "edited" && cell.state !== "stray") return;
+      for (const c of cell.copies) {
+        if (cell.state !== "stray" && c.copy.tree_sha === row.repo!.copy.tree_sha) continue;
+        const k = `${row.name}\u0000${c.machine}\u0000${c.copy.location}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (cell.state !== "stray" && isEdited(c)) edited++;
+      }
+    });
+  }
+  return { count: seen.size, edited };
+}
+
+/** A machine's aggregate state for a repo skill: the worst of its copies. */
+export function machineState(setup: Setup, row: SkillRow, machine: string, cols: Column[]): CellState {
+  const order: CellState[] = ["edited", "stray", "outdated", "missing", "ok", "na"];
+  const states = cols.filter((c) => c.machine === machine).map((c) => fleetCell(setup, row, c).state);
+  return order.find((s) => states.includes(s)) ?? "na";
+}

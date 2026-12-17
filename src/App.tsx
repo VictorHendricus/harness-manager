@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type CreateResult, type FleetStatus, type Machine, type Setup, api } from "./api";
-import { FLEET, type ScanState, inventoryOf, machineSlot, skillRows } from "./model";
+import { FLEET, type ScanState, inventoryOf, machineSlot, pendingSkills, skillRows } from "./model";
 import { AddMachinesDialog } from "./components/AddMachines";
 import { NewSkillDialog } from "./components/NewSkill";
 import { UpdateBox } from "./components/UpdateBox";
-import { type FleetCtx, type FleetDialog, FleetBar, FleetDialogHost } from "./components/Fleet";
-import { InstructionsView } from "./components/InstructionsView";
+import { type FleetCtx, type FleetDialog, FleetDialogHost, StatusBar } from "./components/Fleet";
+import { type DiffSpec, DiffModal } from "./components/Diff";
+import { HistoryView } from "./components/History";
+import { InstructionsView, instructionCopies } from "./components/InstructionsView";
 import { SkillDetail } from "./components/SkillDetail";
 import { type SkillSelection, SkillsMatrix } from "./components/SkillsMatrix";
 
-type View = "skills" | "instructions";
+type View = "skills" | "instructions" | "history";
 
 function Glyph({ path }: { path: string }) {
   return <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -31,6 +33,7 @@ export default function App() {
   const [fleetStatus, setFleetStatus] = useState<FleetStatus | null>(null);
   const [fleetError, setFleetError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<FleetDialog | null>(null);
+  const [diff, setDiff] = useState<DiffSpec | null>(null);
   const [addingMachines, setAddingMachines] = useState(false);
   const [creatingSkill, setCreatingSkill] = useState(false);
 
@@ -94,6 +97,13 @@ export default function App() {
       .catch((e) => setSetupError(String(e)));
   }, [rescan, refreshFleet]);
 
+  const pending = useMemo(() => {
+    if (!setup?.fleet) return { count: 0, edited: 0 };
+    const p = pendingSkills(setup, scans);
+    const instr = instructionCopies(setup, scans).filter((c) => c.status !== "synced");
+    return { count: p.count + instr.length, edited: p.edited + instr.filter((c) => c.status === "edited").length };
+  }, [setup, scans]);
+
   const fleet: FleetCtx | null = useMemo(
     () =>
       setup && {
@@ -105,18 +115,20 @@ export default function App() {
         open: setDialog,
         repo: Object.fromEntries(skillRows(setup, scans).flatMap((r) => (r.repo ? [[r.name, r.repo]] : []))),
         scans,
+        diff: setDiff,
+        pending,
       },
-    [setup, scans, fleetStatus, fleetError, refreshFleet, rescan],
+    [setup, scans, fleetStatus, fleetError, refreshFleet, rescan, pending],
   );
 
   useEffect(() => {
-    if (view !== "skills" || !selected || dialog || creatingSkill || addingMachines) return;
+    if (view !== "skills" || !selected || dialog || diff || creatingSkill || addingMachines) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !(e.target as HTMLElement).closest(".cm-editor")) setSelected(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, selected, dialog, creatingSkill, addingMachines]);
+  }, [view, selected, dialog, diff, creatingSkill, addingMachines]);
 
   if (setupError) return <div className="fatal">Could not load configuration: {setupError}</div>;
   if (!setup || !fleet) return <div className="fatal muted">Loading…</div>;
@@ -138,6 +150,16 @@ export default function App() {
           <button className={view === "instructions" ? "nav active" : "nav"} onClick={() => setView("instructions")}>
             <Glyph path="M5 2h10l4 4v16H5zM9 10h6M9 14h6M9 18h4" /> Instructions <span className="count">{instrCount}</span>
           </button>
+          {setup.fleet && (
+            <button className={view === "history" ? "nav active" : "nav"} onClick={() => setView("history")}>
+              <Glyph path="M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5" /> History
+              {(fleetStatus?.ahead ?? 0) > 0 && (
+                <span className="count" title="Local commits not pushed to GitHub">
+                  {fleetStatus!.ahead}↑
+                </span>
+              )}
+            </button>
+          )}
         </nav>
         <div className="section-label side-head">
           Machines
@@ -188,9 +210,11 @@ export default function App() {
         {import.meta.env.VITE_DEV_BUILD ? <small className="muted pad">Development build</small> : <UpdateBox />}
       </aside>
       <main className="main">
-        {view === "skills" ? (
+        {setup.fleet && <StatusBar ctx={fleet} />}
+        {view === "history" ? (
+          <HistoryView ctx={fleet} />
+        ) : view === "skills" ? (
           <div className="skills-view">
-            <FleetBar ctx={fleet} />
             <SkillsMatrix
               setup={setup}
               scans={scans}
@@ -217,6 +241,7 @@ export default function App() {
         )}
       </main>
       <FleetDialogHost ctx={fleet} dialog={dialog} onClose={() => setDialog(null)} />
+      {diff && <DiffModal spec={diff} onClose={() => setDiff(null)} />}
       {addingMachines && (
         <AddMachinesDialog setup={setup} scans={scans} onAdded={machineAdded} onClose={() => setAddingMachines(false)} />
       )}

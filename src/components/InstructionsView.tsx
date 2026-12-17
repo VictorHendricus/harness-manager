@@ -4,6 +4,7 @@ import { FLEET_AGENTS, type ScanState, copyKey, harnessInstalled, harnessNames, 
 import { CodeEditor, DiffView } from "./Code";
 import { type FleetCtx, Modal } from "./Fleet";
 import { Markdown } from "./Markdown";
+import { openCopyDiff } from "./Diff";
 import { type CreatedInstruction, NewInstructionsDialog } from "./NewInstructions";
 import { SyncInstructionsDialog, type Target, syncTargets } from "./SyncInstructions";
 
@@ -44,7 +45,7 @@ function copyStatus(t: Target, repoSha: string): CopyStatus {
 const STATUS_TEXT: Record<CopyStatus, [string, string]> = {
   synced: ["in sync", "tag ok"],
   behind: ["behind repo", "tag err"],
-  edited: ["edited locally", "tag warn"],
+  edited: ["edited, overwritten on Deploy", "tag warn"],
   missing: ["not deployed", "tag"],
 };
 
@@ -61,6 +62,16 @@ export interface DeployedCopy {
   status: CopyStatus;
 }
 
+/** Deploy targets of the repo's AGENTS.md and how each relates to it; empty without one. */
+export function instructionCopies(setup: Setup, scans: Record<string, ScanState>): DeployedCopy[] {
+  if (!setup.fleet) return [];
+  const source = inventoryOf(scans[setup.fleet.machine])?.instructions.find((f) => f.location === FLEET_AGENTS);
+  if (!source) return [];
+  return syncTargets(setup, scans, setup.fleet.machine, source)
+    .filter((t) => isDeployTarget(setup, scans, t))
+    .map((target) => ({ target, status: copyStatus(target, source.sha) }));
+}
+
 export function InstructionsView(props: {
   setup: Setup;
   scans: Record<string, ScanState>;
@@ -74,7 +85,11 @@ export function InstructionsView(props: {
   const hasFleet = !!setup.fleet;
   // One setting for the whole page. With no fleet repo there is no source, so it is always "all".
   const [savedChoice, setSavedChoice] = useState<Mode | null>(savedMode);
-  const mode: Mode = hasFleet ? (savedChoice ?? "source") : "all";
+  const sourceRef = hasFleet
+    ? all.find((r) => r.machine === setup.fleet!.machine && r.file.location === FLEET_AGENTS)
+    : undefined;
+  // With a source in the repo, it is the only file edited here; Deploy spreads it.
+  const mode: Mode = hasFleet ? (sourceRef ? "source" : (savedChoice ?? "source")) : "all";
   const pickMode = (m: Mode) => {
     setSavedChoice(m);
     try {
@@ -83,15 +98,9 @@ export function InstructionsView(props: {
       /* not remembered, still applied */
     }
   };
-  const source = hasFleet
-    ? all.find((r) => r.machine === setup.fleet!.machine && r.file.location === FLEET_AGENTS)
-    : undefined;
+  const source = sourceRef;
   const sourceScanned = hasFleet && !!inventoryOf(scans[setup.fleet!.machine]);
-  const copies: DeployedCopy[] = source
-    ? syncTargets(setup, scans, source.machine, source.file)
-        .filter((t) => isDeployTarget(setup, scans, t))
-        .map((target) => ({ target, status: copyStatus(target, source.file.sha) }))
-    : [];
+  const copies: DeployedCopy[] = instructionCopies(setup, scans);
   const visible = mode === "source" ? (source ? [source] : []) : all;
 
   const [query, setQuery] = useState("");
@@ -111,6 +120,7 @@ export function InstructionsView(props: {
     <div className="split">
       <nav className="list">
         <h1>Instructions</h1>
+        {!source && (
         <div className="segmented mode-toggle" role="radiogroup" aria-label="Which instruction files to show">
           <button role="radio" aria-checked={mode === "all"} className={mode === "all" ? "seg active" : "seg"}
             onClick={() => pickMode("all")}>
@@ -123,6 +133,7 @@ export function InstructionsView(props: {
             Source of truth
           </button>
         </div>
+        )}
         <input type="search" className="search" aria-label="Find an instruction file" placeholder="Find a file or machine"
           value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="instruction-list-actions">
@@ -294,7 +305,10 @@ function InstructionDetail(props: {
         setStatus({ kind: "err", text: "File changed on the machine since the last scan. Rescan, then redo your edit." });
         return false;
       }
-      setStatus({ kind: "ok", text: `Saved. Backup: ${r.backup ?? "none"}` });
+      setStatus({
+        kind: "ok",
+        text: cur.file.location === FLEET_AGENTS ? "Saved and committed. Deploy to send it to the machines." : `Saved. Backup: ${r.backup ?? "none"}`,
+      });
       await props.onRescan(cur.machine);
       return true;
     } catch (e) {
@@ -314,6 +328,7 @@ function InstructionDetail(props: {
           </div>
         </div>
         <div className="drawer-actions" style={{ gap: 6 }}>
+          {!setup.fleet && (
           <button
             style={{ flex: "none", whiteSpace: "nowrap" }}
             onClick={props.onSync}
@@ -321,6 +336,7 @@ function InstructionDetail(props: {
           >
             ⇄ Sync to…
           </button>
+          )}
           <button
             className="icon danger-icon"
             onClick={props.onDelete}
@@ -344,11 +360,7 @@ function InstructionDetail(props: {
         <DeployedCopies
           setup={setup}
           copies={copies}
-          onDeploy={() => props.fleet.open({ kind: "deploy", only: "AGENTS.md" })}
-          onDiff={(key) => {
-            setOtherKey(key);
-            setTab("compare");
-          }}
+          ctx={props.fleet}
         />
       )}
       <div className="tabs">
@@ -370,14 +382,16 @@ function InstructionDetail(props: {
               <button className="primary" disabled={!dirty || status?.kind === "busy"} onClick={save}>
                 Save
               </button>
-              <button
-                disabled={!dirty || status?.kind === "busy"}
-                onClick={async () => {
-                  if (await save()) props.onSync();
-                }}
-              >
-                Save &amp; sync…
-              </button>
+              {!setup.fleet && (
+                <button
+                  disabled={!dirty || status?.kind === "busy"}
+                  onClick={async () => {
+                    if (await save()) props.onSync();
+                  }}
+                >
+                  Save &amp; sync…
+                </button>
+              )}
               <button
                 disabled={!dirty}
                 onClick={() => {
@@ -480,12 +494,8 @@ function DeleteInstructionDialog(props: {
   );
 }
 
-function DeployedCopies(props: {
-  setup: Setup;
-  copies: DeployedCopy[];
-  onDeploy: () => void;
-  onDiff: (key: string) => void;
-}) {
+/** Where Deploy sends the repo's AGENTS.md; each row opens the repo-vs-copy diff. */
+function DeployedCopies(props: { setup: Setup; copies: DeployedCopy[]; ctx: FleetCtx }) {
   const { setup, copies } = props;
   const count = (s: CopyStatus) => copies.filter((c) => c.status === s).length;
   const toDeploy = count("behind") + count("missing");
@@ -497,7 +507,7 @@ function DeployedCopies(props: {
         ? `All ${copies.length} copies match the repo.`
         : [
             toDeploy ? `${toDeploy} to deploy` : "",
-            edited ? `${edited} edited locally, left alone unless you choose to overwrite or adopt them` : "",
+            edited ? `${edited} edited on the machine, overwritten on Deploy unless you take it into the repo` : "",
           ]
             .filter(Boolean)
             .join(" · ");
@@ -506,26 +516,27 @@ function DeployedCopies(props: {
       <div className="deployed-head">
         <span className="section-label">Deployed copies</span>
         <span className={toDeploy + edited ? "small" : "muted small"}>{summary}</span>
-        <div className="sp" />
-        <button className="primary" disabled={toDeploy + edited === 0} onClick={props.onDeploy}>
-          Deploy…
-        </button>
       </div>
       {copies.map(({ target, status }) => {
         const [text, cls] = STATUS_TEXT[status];
         return (
-          <div key={target.key} className="deployed-row">
+          <button
+            key={target.key}
+            className="deployed-row clickable"
+            title="Show the repo version against this copy"
+            onClick={() =>
+              openCopyDiff(
+                props.ctx,
+                { item: "instructions", skill: "AGENTS.md", machine: target.machine, location: target.location.id },
+                status === "behind" ? "outdated" : status === "synced" ? "ok" : status,
+              )
+            }
+          >
             <span>{machineLabel(setup, target.machine)}</span>
             <span className="mono muted ellipsis">{target.location.label}</span>
             <span className={cls}>{text}</span>
-            {target.existing && status !== "synced" ? (
-              <button className="link" onClick={() => props.onDiff(target.key)}>
-                Diff
-              </button>
-            ) : (
-              <span />
-            )}
-          </div>
+            <span className="link">{status === "synced" ? "" : "Diff"}</span>
+          </button>
         );
       })}
     </div>

@@ -150,14 +150,11 @@ export function Outcomes({ setup, outcomes }: { setup: Setup; outcomes: Outcome[
   );
 }
 
-/** After a bulk write: rescan what changed and offer a commit when the repo changed. */
-export async function settle(fleet: FleetCtx, done: Outcome[], commitMessage: string) {
+/** After a bulk write: rescan what changed. Repo writes were committed as they happened. */
+export async function settle(fleet: FleetCtx, done: Outcome[]): Promise<(() => void) | null> {
   const ok = done.filter((o) => o.ok);
   await Promise.all([...new Set(ok.map((o) => o.machine))].map(fleet.rescan));
-  if (ok.some((o) => o.location === FLEET)) {
-    await fleet.refresh();
-    return () => fleet.open({ kind: "commit", message: commitMessage });
-  }
+  if (ok.some((o) => o.location === FLEET)) await fleet.refresh();
   return null;
 }
 
@@ -331,7 +328,7 @@ export function BulkAddDialog(props: { setup: Setup; scans: Record<string, ScanS
       }
     });
     const results = spread(written);
-    const commit = await settle(props.fleet, results, `Add ${rows.map((r) => r.name).join(", ")}`);
+    const commit = await settle(props.fleet, results);
     finish(results, commit);
   }
   return (
@@ -459,8 +456,7 @@ export function BulkRemoveDialog(props: { setup: Setup; rows: SkillRow[]; fleet:
         setProgress(`${++done}/${chosen.length}`);
       }
     });
-    const gone = [...new Set(results.filter((r) => r.ok && r.location === FLEET).map((r) => r.skill))];
-    const commit = await settle(props.fleet, results, `Remove ${gone.join(", ")}`);
+    const commit = await settle(props.fleet, results);
     finish(results, commit);
   }
   return (

@@ -62,7 +62,6 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<string | null>(null);
   const [diff, setDiff] = useState(true);
-  const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -91,8 +90,6 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
   const updates = results?.filter((o) => o.status === "update").length ?? 0;
   const unchecked = results?.filter((o) => o.status === "error" || o.status === "missing").length ?? 0;
   const sources = new Set(results?.map((o) => sourceRepo(o.source))).size;
-  const defaultMessage = chosen.length ? `Update ${chosen.length <= 3 ? chosen.map((o) => o.name).join(", ") : `${chosen.length} skills`} from upstream` : "";
-  const msg = message || defaultMessage;
   const shown = results?.find((o) => o.name === preview) ?? null;
 
   async function apply(commit: boolean) {
@@ -101,7 +98,7 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
     // Skills written to the repo so far: never offered again, even if a later step fails.
     const done = new Set<string>();
     const settle = () => setResults((rs) => rs?.map((o) => (done.has(o.name) ? { ...o, status: "current" as const } : o)) ?? null);
-    const applied = () => (done.size ? `. Updated ${[...done].join(", ")}; commit it with Commit….` : "");
+    const applied = () => (done.size ? `. Updated ${[...done].join(", ")} in the repo.` : "");
     try {
       const failed: string[] = [];
       for (const o of chosen) {
@@ -125,12 +122,6 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
       }
       if (!commit) {
         props.onClose();
-        return;
-      }
-      const c = await api.fleetCommit(msg, !!ctx.status?.upstream);
-      await ctx.refresh();
-      if (!c.ok) {
-        setErr(`Updated in the repo, but the commit failed: ${c.message}`);
         return;
       }
       ctx.open({ kind: "deploy", only: chosen.length === 1 ? chosen[0].name : null });
@@ -158,10 +149,10 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
           {results && updates > 0 && (
             <>
               <button disabled={busy !== null || !chosen.length} onClick={() => apply(false)}>
-                {busy === "add" ? "Updating…" : "Update in repo only"}
+                {busy === "add" ? "Updating…" : "Update in repo"}
               </button>
-              <button className="primary" disabled={busy !== null || !chosen.length || !msg.trim()} onClick={() => apply(true)}>
-                {busy === "commit" ? "Working…" : "Commit & deploy…"}
+              <button className="primary" disabled={busy !== null || !chosen.length} onClick={() => apply(true)}>
+                {busy === "commit" ? "Working…" : "Update & deploy…"}
               </button>
             </>
           )}
@@ -257,10 +248,9 @@ export function UpdatesDialog(props: { ctx: FleetCtx; onClose: () => void }) {
           {updates > 0 && (
             <>
               <p className="muted small">
-                Updating replaces the repo copy with the upstream folder (the old one is backed up) and keeps the machines it installs on.
+                Updating replaces the repo copy with the upstream folder (the old one is backed up) as a local commit, and keeps the
+                machines it installs on.
               </p>
-              <div className="field-label">Commit message</div>
-              <input className="text-input" value={msg} onChange={(e) => setMessage(e.target.value)} />
             </>
           )}
         </>
@@ -278,12 +268,10 @@ export function TrackDialog(props: { ctx: FleetCtx; name: string; onClose: () =>
   const [fetched, setFetched] = useState<RegistryFetched | null>(null);
   const [matches, setMatches] = useState<boolean | null>(null);
   const [diff, setDiff] = useState(true);
-  const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const candidate = fetched?.skills.find((c) => c.name === name) ?? null;
-  const msg = message || (fetched ? `Track ${name} from ${sourceRepo(fetched.source)}` : "");
 
   async function fetchSource() {
     const s = source.trim();
@@ -322,12 +310,6 @@ export function TrackDialog(props: { ctx: FleetCtx; name: string; onClose: () =>
         props.onClose();
         return;
       }
-      const c = await api.fleetCommit(msg, !!ctx.status?.upstream);
-      await ctx.refresh();
-      if (!c.ok) {
-        setErr(`Recorded in the repo, but the commit failed: ${c.message}`);
-        return;
-      }
       ctx.open({ kind: "deploy", only: name });
     } catch (e) {
       setErr(String(e));
@@ -357,10 +339,10 @@ export function TrackDialog(props: { ctx: FleetCtx; name: string; onClose: () =>
           {ready && (
             <>
               <button disabled={busy !== null} onClick={() => track(false)}>
-                {busy === "save" ? "Saving…" : "Save to repo only"}
+                {busy === "save" ? "Saving…" : "Save to repo"}
               </button>
-              <button className="primary" disabled={busy !== null || !msg.trim()} onClick={() => track(true)}>
-                {busy === "commit" ? "Working…" : "Commit & deploy…"}
+              <button className="primary" disabled={busy !== null} onClick={() => track(true)}>
+                {busy === "commit" ? "Working…" : "Save & deploy…"}
               </button>
             </>
           )}
@@ -410,8 +392,6 @@ export function TrackDialog(props: { ctx: FleetCtx; name: string; onClose: () =>
             </div>
             <UpstreamPreview repo={repo?.copy.content} upstream={candidate!} showDiff={diff && !matches} />
           </div>
-          <div className="field-label">Commit message</div>
-          <input className="text-input" value={msg} onChange={(e) => setMessage(e.target.value)} />
         </>
       )}
     </Modal>

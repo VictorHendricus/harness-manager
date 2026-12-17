@@ -133,12 +133,14 @@ export async function installMockIfBrowser() {
         if (!inv) throw `ssh connection failed: ${a.machine} unreachable (mock)`;
         return structuredClone(inv);
       }
-      case "skill_files":
+      case "skill_files": {
         await delay(150);
+        const copy = inventories.find((i) => i.machine === a.machine)?.skills.find((s) => s.name === a.skill && s.location === a.location);
         return [
-          { path: "SKILL.md", size: 2048, content: "---\nname: mock\n---\nMock file listing.\n" },
+          { path: "SKILL.md", size: 2048, content: (copy as { content?: string } | undefined)?.content ?? "---\nname: mock\n---\nMock file listing.\n" },
           { path: "references/notes.md", size: 512, content: "# Notes\n" },
         ];
+      }
       case "fleet_status":
         await delay(a.fetch ? 600 : 100);
         return fx.fleet_status ?? { error: "no fleet in fixture" };
@@ -205,6 +207,46 @@ export async function installMockIfBrowser() {
       case "fleet_apply":
         await delay(600);
         return (args as { actions: unknown[] }).actions.map((action) => ({ action, ok: true, message: "ok" }));
+      case "fleet_log": {
+        await delay(200);
+        const now = Math.floor(Date.now() / 1000);
+        const c = (i: number, subject: string, files: string[], pushed: boolean) => ({
+          id: `${i}`.padStart(40, "c"), short: `c${i}`.padEnd(7, "0"), time: now - i * 5400, author: "you", subject, pushed, files,
+        });
+        const skills = (fx.inventories[0]?.skills ?? []).map((x: { name: string }) => x.name);
+        const [a1, a2, a3] = [skills[0] ?? "demo", skills[1] ?? "other", skills[2] ?? "third"];
+        const commits = [
+          c(1, `Edit ${a1}`, [`skills/${a1}/SKILL.md`], false),
+          c(2, `Deploy ${a2} to every machine`, [`skills/${a2}/SKILL.md`], false),
+          c(3, "Edit AGENTS.md", ["agents/AGENTS.md"], true),
+          c(4, `Install ${a3} from owner/repo`, [`skills/${a3}/SKILL.md`, `skills/${a3}/references/notes.md`], true),
+          c(5, "Initial import", ["agents/AGENTS.md"], true),
+        ];
+        const machines: Record<string, string> = {};
+        fx.setup.machines.forEach((m: { id: string }, i: number) => (machines[m.id] = commits[Math.min(2 + i, 4)].id));
+        return { commits, upstream: "origin/main", upstream_head: commits[2].id, machines };
+      }
+      case "fleet_show":
+        await delay(200);
+        return [{ path: "skills/demo/SKILL.md", before: "---\nname: demo\n---\nOld rule.\n", after: "---\nname: demo\n---\nNew rule.\nAnother line.\n", binary: false }];
+      case "fleet_incoming": {
+        await delay(300);
+        const now = Math.floor(Date.now() / 1000);
+        const behind = fx.fleet_status?.behind ?? 0;
+        const commits = Array.from({ length: behind }, (_, i) => ({
+          id: `${i}`.padStart(40, "e"), short: `e${i}`.padEnd(7, "0"), time: now - i * 3600, author: "teammate",
+          subject: i === 0 ? "Edit AGENTS.md" : `Edit skill ${i}`, pushed: true, files: ["agents/AGENTS.md"],
+        }));
+        return {
+          upstream: "origin/main",
+          commits,
+          files: behind ? [{ path: "agents/AGENTS.md", before: "# Agents\nBe brief.\n", after: "# Agents\nBe brief.\nPrefer e2e tests.\n", binary: false }] : [],
+          conflicts: behind && (fx.fleet_status?.ahead ?? 0) ? ["agents/AGENTS.md"] : [],
+          unpushed: fx.fleet_status?.ahead ?? 0,
+        };
+      }
+      case "fleet_revert":
+      case "fleet_autocommit":
       case "fleet_commit":
       case "fleet_push":
       case "fleet_pull":

@@ -11,11 +11,11 @@ import {
   machineLabel,
   skillDirs,
   skillRows,
-  targetsText,
   variantLetter,
 } from "../model";
 import { DeleteSkillDialog } from "./DeleteSkill";
-import { type FleetCtx, TargetPicker } from "./Fleet";
+import { RepoSkillHeader } from "./RepoSkill";
+import type { FleetCtx } from "./Fleet";
 import { CodeEditor, DiffView } from "./Code";
 import { Markdown } from "./Markdown";
 import type { SkillSelection } from "./SkillsMatrix";
@@ -28,6 +28,8 @@ const TABS: [Tab, string][] = [
   ["files", "Files"],
   ["copy", "Copy to…"],
 ];
+
+const REPO_TABS: Tab[] = ["preview", "edit", "files"];
 
 const refKey = (r: CopyRef) => copyKey(r.machine, r.copy.location);
 
@@ -47,10 +49,11 @@ export function SkillDetail(props: {
   const { setup, scans, sel } = props;
   const row = useMemo(() => skillRows(setup, scans).find((r) => r.name === sel.name), [setup, scans, sel.name]);
   const [deleting, setDeleting] = useState(false);
-  const current = row?.copies.find((c) => c.machine === sel.machine && c.copy.location === sel.location);
+  // A repo skill is always shown and edited as its repo copy; machine copies are reached through diffs.
+  const repoMode = !!(row?.repo && setup.fleet);
+  const current = repoMode ? row!.repo! : row?.copies.find((c) => c.machine === sel.machine && c.copy.location === sel.location);
 
-  const [tab, setTab] = useState<Tab>(() =>
-    row?.repo && current && current.copy.tree_sha !== row.repo.copy.tree_sha ? "compare" : "preview");
+  const [tab, setTab] = useState<Tab>("preview");
   const [expanded, setExpanded] = useState(false);
 
   if (!row || !current) {
@@ -99,14 +102,15 @@ export function SkillDetail(props: {
             await Promise.all([...new Set(deleted.map((c) => c.machine))].map(props.onRescan));
             const repoGone = deleted.some((c) => c.copy.location === FLEET);
             if (repoGone) await props.fleet.refresh();
-            if (deleted.length === row.copies.length) props.onClose();
-            if (repoGone && allOk) {
-              props.fleet.open({ kind: "commit", message: `Remove ${row.name}` });
-            }
+            if (deleted.length === row.copies.length || (repoMode && repoGone && allOk)) props.onClose();
           }}
         />
       )}
 
+      {repoMode ? (
+        <RepoSkillHeader row={row} ctx={props.fleet} />
+      ) : (
+      <>
       <div className="copies">
         <div className="section-label">
           Copies <span className="muted">({row.copies.length})</span>
@@ -150,7 +154,9 @@ export function SkillDetail(props: {
         {copy.real_dir && <> · symlink → <span className="mono">{copy.real_dir}</span></>}
       </div>
 
-      <FleetPanel key={refKey(current) + copy.tree_sha} row={row} cur={current} ctx={props.fleet} onCompare={() => setTab("compare")} />
+      <FleetPanel cur={current} ctx={props.fleet} row={row} />
+      </>
+      )}
 
       {copy.managed_by && (
         <div className="notice warn">
@@ -166,7 +172,7 @@ export function SkillDetail(props: {
       )}
 
       <div className="tabs">
-        {TABS.map(([t, label]) => (
+        {TABS.filter(([t]) => !repoMode || REPO_TABS.includes(t)).map(([t, label]) => (
           <button key={t} className={tab === t ? "tab active" : "tab"} onClick={() => setTab(t)}>
             {label}
           </button>
@@ -178,7 +184,17 @@ export function SkillDetail(props: {
             <Markdown source={copy.content} />
           </div>
         )}
-        {tab === "edit" && <EditTab key={refKey(current) + copy.md_sha} cur={current} onRescan={props.onRescan} />}
+        {tab === "edit" && (
+          <EditTab
+            key={refKey(current) + copy.md_sha}
+            cur={current}
+            onRescan={async (m) => {
+              await props.onRescan(m);
+              if (repoMode) await props.fleet.refresh();
+            }}
+            note={repoMode ? "Saving makes a local commit in the fleet repo. Deploy sends it to the machines." : undefined}
+          />
+        )}
         {tab === "compare" && <CompareTab key={refKey(current)} cur={current} others={others} setup={setup} variants={row.variants} />}
         {tab === "files" && <FilesTab key={refKey(current) + copy.tree_sha} cur={current} />}
         {tab === "copy" && (
@@ -189,7 +205,7 @@ export function SkillDetail(props: {
   );
 }
 
-function EditTab({ cur, onRescan }: { cur: CopyRef; onRescan: (m: string) => Promise<void> }) {
+function EditTab({ cur, onRescan, note }: { cur: CopyRef; onRescan: (m: string) => Promise<void>; note?: string }) {
   const [draft, setDraft] = useState(cur.copy.content);
   const [rev, setRev] = useState(0);
   const [status, setStatus] = useState<{ kind: "ok" | "err" | "busy"; text: string } | null>(null);
@@ -203,7 +219,7 @@ function EditTab({ cur, onRescan }: { cur: CopyRef; onRescan: (m: string) => Pro
         setStatus({ kind: "err", text: "SKILL.md changed on the machine since the last scan. Rescan, then redo your edit." });
         return;
       }
-      setStatus({ kind: "ok", text: `Saved. Old version backed up to ${r.backup ?? "(none)"}` });
+      setStatus({ kind: "ok", text: note ? "Saved and committed. Deploy to send it to the machines." : `Saved. Old version backed up to ${r.backup ?? "(none)"}` });
       await onRescan(cur.machine);
     } catch (e) {
       setStatus({ kind: "err", text: String(e) });
@@ -225,7 +241,7 @@ function EditTab({ cur, onRescan }: { cur: CopyRef; onRescan: (m: string) => Pro
         >
           Revert
         </button>
-        {status && <span className={`status ${status.kind}`}>{status.text}</span>}
+        {status ? <span className={`status ${status.kind}`}>{status.text}</span> : note && <span className="muted small">{note}</span>}
       </div>
       <CodeEditor key={rev} initial={draft} onChange={setDraft} />
     </div>
@@ -410,180 +426,18 @@ function CopyTab(props: {
   );
 }
 
-function FleetPanel(props: { row: SkillRow; cur: CopyRef; ctx: FleetCtx; onCompare: () => void }) {
+/** A skill that is not in the fleet repo: offer to add it. */
+function FleetPanel(props: { row: SkillRow; cur: CopyRef; ctx: FleetCtx }) {
   const { row, cur, ctx } = props;
-  const { setup } = ctx;
-  const [editing, setEditing] = useState<string[] | null | undefined>(undefined);
-  const [armed, setArmed] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  if (!setup.fleet) return null;
-  const fleetMachine = setup.fleet.machine;
-
-  async function step(label: string, fn: () => Promise<void>) {
-    setBusy(label);
-    setMsg(null);
-    try {
-      await fn();
-    } catch (e) {
-      setMsg({ ok: false, text: String(e) });
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  if (!row.repo) {
-    return (
-      <div className="fleet-panel">
-        <span className="s local" />
-        <span>Not in the fleet repo, so it is not synced between machines.</span>
-        <div className="sp" />
-        <button className="primary" onClick={() => ctx.open({ kind: "add", from: cur, row })}>
-          Add to fleet…
-        </button>
-      </div>
-    );
-  }
-
-  const repo = row.repo;
-  const isRepo = cur.copy.location === FLEET && cur.machine === fleetMachine;
-  const same = cur.copy.tree_sha === repo.copy.tree_sha;
-
-  // Copy, commit and deploy in one confirmed step (the deploy dialog, preset to adopt this copy).
-  const useEverywhere = () => ctx.open({ kind: "deploy", only: row.name, adopt: { machine: cur.machine, location: cur.copy.location } });
-
-  const resetToRepo = () =>
-    step("reset", async () => {
-      setArmed(false);
-      const r = await api.syncSkill({
-        srcMachine: fleetMachine,
-        srcLocation: FLEET,
-        skill: row.name,
-        dstMachine: cur.machine,
-        dstLocation: cur.copy.location,
-        expectedTree: cur.copy.tree_sha,
-      });
-      if (r.status === "conflict") {
-        setMsg({ ok: false, text: "This copy changed since the last scan. Rescan and try again." });
-        return;
-      }
-      setMsg({ ok: true, text: r.backup ? `Reset. Old version backed up to ${r.backup}` : "Reset." });
-      await ctx.rescan(cur.machine);
-    });
-
-  const saveTargets = (t: string[] | null) =>
-    step("targets", async () => {
-      const r = await api.fleetSetTargets(row.name, t ?? []);
-      if (r.status === "conflict") {
-        setMsg({ ok: false, text: "The repo copy changed since the last scan. Rescan and try again." });
-        return;
-      }
-      setEditing(undefined);
-      await ctx.rescan(fleetMachine);
-      await ctx.refresh();
-      ctx.open({ kind: "commit", message: `Retarget ${row.name}: ${targetsText(setup, t)}`, deployOnly: row.name });
-    });
-
+  if (!ctx.setup.fleet || row.repo) return null;
   return (
-    <div className={`fleet-panel${!same ? " warn" : ""}`}>
-      <div className="fp-line">
-        <span className="muted">Installs on</span>
-        {editing === undefined ? (
-          <>
-            <b>{targetsText(setup, row.targets)}</b>
-            <button className="link" onClick={() => setEditing(row.targets)}>
-              Change
-            </button>
-          </>
-        ) : (
-          <>
-            <TargetPicker setup={setup} value={editing} onChange={setEditing} />
-            <button onClick={() => setEditing(undefined)}>Cancel</button>
-            <button
-              className="primary"
-              disabled={busy !== null || (editing !== null && editing.length === 0)}
-              onClick={() => saveTargets(editing)}
-            >
-              {busy === "targets" ? "Saving…" : "Save to repo…"}
-            </button>
-          </>
-        )}
-        <div className="sp" />
-        <button onClick={() => ctx.open({ kind: "deploy", only: row.name })}>Deploy…</button>
-      </div>
-      <div className="fp-line">
-        {isRepo ? (
-          <span>
-            <span className="s repo">R</span> This is the repo copy in <span className="mono">{ctx.status?.skills_path ?? "the repo"}</span>.
-            Edits here take effect on machines after you commit and deploy.
-          </span>
-        ) : same ? (
-          <span>
-            <span className="s ok">✓</span> Matches the repo.
-          </span>
-        ) : !isEdited(cur) ? (
-          <>
-            <span>
-              <span className="s outdated">↻</span> An older repo version: Deploy updates it.
-            </span>
-            <button className="link" onClick={props.onCompare}>
-              Compare
-            </button>
-          </>
-        ) : (
-          <>
-            <span>
-              <span className="s edited">≠</span> Edited on {machineLabel(setup, cur.machine)}: differs from the repo.
-            </span>
-            <button className="link" onClick={props.onCompare}>
-              Compare
-            </button>
-            <div className="sp" />
-            <button className="primary" disabled={busy !== null} onClick={useEverywhere} title="Make this copy the repo version, commit it, and deploy it to every machine">
-              Use this version everywhere…
-            </button>
-            {armed ? (
-              <>
-                <button className="ghost" onClick={() => setArmed(false)}>
-                  Cancel
-                </button>
-                <button className="danger" disabled={busy !== null} onClick={resetToRepo}>
-                  Confirm reset
-                </button>
-              </>
-            ) : (
-              <button disabled={busy !== null} onClick={() => setArmed(true)} title="Overwrite this copy with the repo version (backed up first)">
-                {busy === "reset" ? "Resetting…" : "Reset to repo"}
-              </button>
-            )}
-          </>
-        )}
-      </div>
-      {repo.copy.frontmatter?.source && (
-        <div className="fp-line">
-          <span className="muted">From</span>
-          <span className="mono">{repo.copy.frontmatter.source}</span>
-          <span className="muted small">via skills.sh</span>
-          <div className="sp" />
-          <button
-            onClick={() => ctx.open({ kind: "registry", source: repo.copy.frontmatter!.source!, only: row.name })}
-            title="Fetch the source again and compare it with the version installed in the repo"
-          >
-            Check for updates…
-          </button>
-        </div>
-      )}
-      {!repo.copy.frontmatter?.source && (
-        <div className="fp-line">
-          <span className="muted">Source</span>
-          <span className="muted small">not recorded, so updates are not checked</span>
-          <div className="sp" />
-          <button onClick={() => ctx.open({ kind: "track", name: row.name })} title="Record the GitHub repo this skill comes from, to check it for updates">
-            Track upstream…
-          </button>
-        </div>
-      )}
-      {msg && <div className={`status small ${msg.ok ? "ok" : "err"}`}>{msg.text}</div>}
+    <div className="fleet-panel">
+      <span className="s local" />
+      <span>Not in the fleet repo, so it is not synced between machines.</span>
+      <div className="sp" />
+      <button className="primary" onClick={() => ctx.open({ kind: "add", from: cur, row })}>
+        Add to repo…
+      </button>
     </div>
   );
 }
