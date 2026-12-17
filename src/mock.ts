@@ -198,7 +198,7 @@ export async function installMockIfBrowser() {
               });
           }
         }
-        return { actions, edited, stamps, warnings: [] };
+        return { actions, edited, stamps, warnings: [], scanned: fx.inventories.map((i: { machine: string }) => i.machine) };
       }
       case "fleet_add_instructions":
       case "fleet_add":
@@ -246,7 +246,6 @@ export async function installMockIfBrowser() {
         };
       }
       case "fleet_revert":
-      case "fleet_autocommit":
       case "fleet_commit":
       case "fleet_push":
       case "fleet_pull":

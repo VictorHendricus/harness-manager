@@ -255,7 +255,11 @@ pub async fn pull_with(cfg: &Config, prefer: Option<Prefer>) -> Result<GitResult
     git(
         cfg,
         &format!(
-            r#"if e=$(git pull -q --rebase --autostash {x} 2>&1); then printf 'Up to date at %s' "$(git rev-parse --short HEAD)"
+            r#"if e=$(git pull -q --rebase --autostash {x} 2>&1); then
+  # Restoring uncommitted changes can clash with what came in; git then leaves markers.
+  u=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+  if [ -n "$u" ]; then printf 'ERR\tPulled, but uncommitted changes clash with it in: %s. Fix the conflict markers in the repo.' "$u"
+  else printf 'Up to date at %s' "$(git rev-parse --short HEAD)"; fi
 else git rebase --abort >/dev/null 2>&1; printf 'ERR\tPull failed: %s' "$(gerr "$e")"; fi"#
         ),
     )
@@ -273,6 +277,11 @@ pub enum Prefer {
 /// Path of a skill folder inside the repo.
 pub fn skill_path(f: &FleetInfo, skill: &str) -> String {
     format!("{}/{}", f.skills_sub, skill)
+}
+
+/// Path of a skill's SKILL.md inside the repo, for writes that touch only that file.
+pub fn skill_md_path(f: &FleetInfo, skill: &str) -> String {
+    format!("{}/SKILL.md", skill_path(f, skill))
 }
 
 /// Path of the global instructions file inside the repo.
@@ -419,13 +428,20 @@ pub async fn record_deployed(cfg: &Config, machines: &[String]) -> Result<()> {
         return Ok(());
     }
     let list: Vec<String> = machines.iter().map(|m| sq(m)).collect();
+    let paths = match cfg.fleet_info() {
+        Some(f) => format!("{} {}", sq(&f.skills_sub), sq(&f.agents_sub)),
+        None => return Ok(()),
+    };
     let r = git(
         cfg,
         &format!(
             r#"c=$(git rev-parse HEAD) || exit 0
+# Deploy copied the working tree: it equals HEAD only if nothing there is uncommitted.
+[ -z "$(git status --porcelain -- {paths})" ] || exit 0
 d="$H/{DEPLOYED_COMMITS}"; mkdir -p "$d"
 for m in {list}; do printf '%s\n' "$c" > "$d/$m"; done"#,
-            list = list.join(" ")
+            list = list.join(" "),
+            paths = paths,
         ),
     )
     .await?;
@@ -703,6 +719,8 @@ pub struct Plan {
     pub edited: Vec<Edited>,
     pub stamps: Vec<Stamp>,
     pub warnings: Vec<String>,
+    /// Machines scanned for this plan; others are left out of it.
+    pub scanned: Vec<String>,
 }
 
 pub fn targets_machine(targets: Option<&Vec<String>>, machine: &str, label: &str) -> bool {
@@ -904,7 +922,7 @@ fn plan_with(cfg: &Config, invs: &[Inventory], only: Option<&str>, repo_tree: Op
             }
         }
     }
-    Ok(Plan { actions, edited, stamps, warnings })
+    Ok(Plan { actions, edited, stamps, warnings, scanned: invs.iter().map(|i| i.machine.clone()).collect() })
 }
 
 #[derive(Debug, Serialize)]

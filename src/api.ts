@@ -103,6 +103,8 @@ export interface FleetPlan {
   /** Copies that match the repo but do not record it yet; written on apply. */
   stamps: FleetStamp[];
   warnings: string[];
+  /** Machines scanned for this plan; others are left out of it. */
+  scanned: string[];
 }
 
 /** One commit in the fleet repo. */

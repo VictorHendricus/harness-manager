@@ -73,6 +73,12 @@ async fn autocommit_history_pull_and_revert() {
     assert_eq!(h.commits[1].files, vec!["skills/demo/SKILL.md"]);
     assert_eq!(h.upstream.as_deref(), Some("origin/main"));
 
+    // Deploy copies the working tree: with uncommitted repo changes it records nothing.
+    fs::write(repo.join("skills/other/SKILL.md"), skill("other", "dirty")).unwrap();
+    fleet::record_deployed(&cfg, &["local".into()]).await.unwrap();
+    assert!(fleet::log(&cfg, 10).await.unwrap().machines.is_empty());
+    git(&repo, &["checkout", "-q", "--", "skills/other"]);
+
     // Deploy records where a machine is.
     fleet::record_deployed(&cfg, &["local".into()]).await.unwrap();
     let h = fleet::log(&cfg, 10).await.unwrap();
@@ -127,6 +133,14 @@ async fn autocommit_history_pull_and_revert() {
     let p = fleet::pull_with(&cfg, Some(Prefer::Remote)).await.unwrap();
     assert!(p.ok, "{}", p.message);
     assert_eq!(fs::read_to_string(repo.join("skills/demo/SKILL.md")).unwrap(), skill("demo", "theirs2"));
+
+    // An uncommitted edit that clashes with what comes in is reported, not passed as success.
+    fs::write(other.join("skills/demo/SKILL.md"), skill("demo", "theirs3")).unwrap();
+    git(&other, &["commit", "-qam", "Their demo 3"]);
+    git(&other, &["push", "-q"]);
+    fs::write(repo.join("skills/demo/SKILL.md"), skill("demo", "uncommitted")).unwrap();
+    let p = fleet::pull_with(&cfg, None).await.unwrap();
+    assert!(!p.ok && p.message.contains("clash"), "{}", p.message);
 
     let _ = fs::remove_dir_all(&home);
 }

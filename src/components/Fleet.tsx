@@ -430,7 +430,8 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
       let stamps = plan.stamps;
       // Machines left out of nothing: afterwards they hold the repo's current commit.
       const partial = new Set(rows.filter((r) => !runs(r) && !(r.edit && choiceOf(r.edit) === "adopt")).map((r) => r.action.machine));
-      const complete = only ? [] : setup.machines.filter((m) => ctx.scans[m.id]?.status === "ok" && !partial.has(m.id)).map((m) => m.id);
+      // Only machines this plan saw: one that failed to scan is not up to date.
+      const complete = only ? [] : plan.scanned.filter((m) => !partial.has(m));
       if (adopting.length) {
         for (const e of adopting) {
           setBusy(`Taking ${e.skill} from ${machineLabel(setup, e.machine)}…`);
@@ -445,9 +446,13 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
         const next = await api.fleetPlan(only);
         // Skipped rows stay skipped; overwrites keep the tree the user approved, so a copy
         // edited again meanwhile conflicts instead of being lost.
+        // A taken copy can still differ from the commit (the repo keeps its own targets in
+        // SKILL.md); its content was approved, so bring it in line too.
+        const taken = new Set(adopting.map(keyOf));
         actions = [
           ...next.actions.filter((a) => !skipped.has(keyOf(a))),
           ...edited.filter((e) => choiceOf(e) === "overwrite").map(overwriteOf),
+          ...next.edited.filter((e) => taken.has(keyOf(e))).map(overwriteOf),
         ];
         stamps = next.stamps;
       }
@@ -578,7 +583,7 @@ function DeployDialog(props: { ctx: FleetCtx; only: string | null; onClose: () =
             return (
               <div key={`${keyOf(a)}:${i}`} className={`plan-row${on || results ? "" : " off"}`}>
                 <span className="verb-cell">
-                  {!results && !row.from && (
+                  {!results && (
                     <input
                       type="checkbox"
                       checked={on}

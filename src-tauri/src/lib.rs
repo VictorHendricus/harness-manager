@@ -184,7 +184,7 @@ async fn write_skill_md(
         .await
         .map_err(err)?;
     if written(&out) {
-        let paths = repo_path(&cfg, &machine, &location, Some(&skill)).into_iter().collect();
+        let paths = repo_path(&cfg, &machine, &location, Some(&skill)).map(|p| format!("{p}/SKILL.md")).into_iter().collect();
         autocommit(&cfg, &format!("Edit {skill}"), paths).await;
     }
     Ok(out)
@@ -307,12 +307,6 @@ async fn fleet_revert(id: String) -> CmdResult<fleet::GitResult> {
 
 /// Commit the given repo paths (relative to the repo) that changed outside hm.
 #[tauri::command]
-async fn fleet_autocommit(message: String, paths: Vec<String>) -> CmdResult<fleet::GitResult> {
-    let cfg = Config::load().map_err(err)?;
-    fleet::autocommit(&cfg, &message, &paths).await.map_err(err)
-}
-
-#[tauri::command]
 async fn fleet_add(
     src_machine: String,
     src_location: String,
@@ -350,7 +344,7 @@ async fn fleet_set_targets(skill: String, targets: Vec<String>) -> CmdResult<ops
     let out = fleet::set_targets(&cfg, &skill, &targets).await.map_err(err)?;
     if written(&out) && let Some(f) = cfg.fleet_info() {
         let to = if targets.is_empty() { "every machine".to_string() } else { targets.join(", ") };
-        autocommit(&cfg, &format!("Deploy {skill} to {to}"), vec![fleet::skill_path(&f, &skill)]).await;
+        autocommit(&cfg, &format!("Deploy {skill} to {to}"), vec![fleet::skill_md_path(&f, &skill)]).await;
     }
     Ok(out)
 }
@@ -457,7 +451,7 @@ async fn registry_attach(name: String, source: String, id: String, write: bool) 
     let cfg = Config::load().map_err(err)?;
     let out = registry::attach(&cfg, &name, &source, &id, write).await.map_err(err)?;
     if write && let Some(f) = cfg.fleet_info() {
-        autocommit(&cfg, &format!("Track {name} from {source}"), vec![fleet::skill_path(&f, &name)]).await;
+        autocommit(&cfg, &format!("Track {name} from {source}"), vec![fleet::skill_md_path(&f, &name)]).await;
     }
     Ok(out)
 }
@@ -555,7 +549,6 @@ pub fn run() {
             fleet_show,
             fleet_incoming,
             fleet_revert,
-            fleet_autocommit,
             registry_search,
             registry_fetch,
             registry_import,
